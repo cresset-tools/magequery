@@ -125,3 +125,87 @@ fn the_two_spellings_of_a_type_fold_in_node_order() {
         assert!(data.contains(want), "{what}: expected\n{want}\nin _data:\n{data}");
     }
 }
+
+/// Where a plugin's KEY lands among the type's plugins. The key is created by
+/// the first spelling node, in node order, that mentions the plugin, not by
+/// the plugin's first file. Here the first file (`Acme_Vendor`) declares
+/// `p_toggle` on `\X`, but `X` already has a node from `Acme_Base`, which
+/// comes first, and `Acme_Project` disables `p_toggle` on `X`. So `X`'s node
+/// maps `p_base`, `p_toggle` (disabled only) and `p_keep`; `\X`'s node then
+/// only fills in `p_toggle`'s instance, in place. A production store hit this
+/// with a vendor module on `\X` and a project module disabling it on `X`;
+/// `setup:di:compile` lists the keys as `p_base, p_toggle, p_keep`.
+#[test]
+fn a_plugin_key_sits_where_its_earliest_spelling_node_puts_it() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    put(
+        root,
+        "app/etc/config.php",
+        "<?php\nreturn ['modules' => ['Acme_Base' => 1, 'Acme_Vendor' => 1, 'Acme_Project' => 1]];\n",
+    );
+    module(
+        root,
+        "Base",
+        None,
+        r#"    <type name="Acme\Base\Model\Field">
+        <plugin name="p_base" type="Acme\Base\Plugin\Base"/>
+    </type>
+"#,
+    );
+    module(
+        root,
+        "Vendor",
+        Some("Base"),
+        r#"    <type name="\Acme\Base\Model\Field">
+        <plugin name="p_toggle" type="Acme\Base\Plugin\Toggle"/>
+    </type>
+"#,
+    );
+    module(
+        root,
+        "Project",
+        Some("Vendor"),
+        r#"    <type name="Acme\Base\Model\Field">
+        <plugin name="p_toggle" disabled="true"/>
+        <plugin name="p_keep" type="Acme\Base\Plugin\Keep"/>
+    </type>
+"#,
+    );
+    put(
+        root,
+        "app/code/Acme/Base/Model/Field.php",
+        "<?php\nnamespace Acme\\Base\\Model;\n\nclass Field\n{\n    public function act(int $n): int\n    {\n        return $n;\n    }\n}\n",
+    );
+    for cls in ["Base", "Toggle", "Keep"] {
+        put(
+            root,
+            &format!("app/code/Acme/Base/Plugin/{cls}.php"),
+            &format!("<?php\nnamespace Acme\\Base\\Plugin;\n\nclass {cls}\n{{\n    public function afterAct($subject, int $result): int\n    {{\n        return $result;\n    }}\n}}\n"),
+        );
+    }
+
+    let magento = Magento::open(root).expect("open synthetic root");
+    let mut defs = Definitions::scan(&magento, root, &root.join("generated/code"));
+    let files = compute_outputs(&magento, &mut defs, root).files;
+    let list = files
+        .iter()
+        .find(|(n, _)| n == "metadata/global|primary|plugin-list.php")
+        .map(|(_, b)| b.as_str())
+        .expect("global plugin list");
+    let at = |hay: &str, key: &str| hay.find(&format!("'{key}' => ")).unwrap_or_else(|| panic!("{key} missing in\n{hay}"));
+    let inherited_at = list.find("\n  1 => ").expect("_inherited section");
+    let processed_at = list.find("\n  2 => ").expect("_processed section");
+    for (what, section) in [
+        ("_data", &list[..inherited_at]),
+        ("_inherited", &list[inherited_at..processed_at]),
+    ] {
+        let order = [at(section, "p_base"), at(section, "p_toggle"), at(section, "p_keep")];
+        assert!(
+            order[0] < order[1] && order[1] < order[2],
+            "{what}: expected p_base, p_toggle, p_keep in\n{section}"
+        );
+    }
+    let toggle = "      'p_toggle' => \n      array (\n        'sortOrder' => 0,\n        'disabled' => true,\n        'instance' => 'Acme\\\\Base\\\\Plugin\\\\Toggle',\n      ),";
+    assert!(list[..inherited_at].contains(toggle), "p_toggle fields:\n{}", &list[..inherited_at]);
+}
