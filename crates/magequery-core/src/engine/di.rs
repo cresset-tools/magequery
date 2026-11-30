@@ -54,13 +54,15 @@ pub(crate) struct LocatedPlugin {
     /// Raw spelling: `type=` written with a leading backslash (kept verbatim
     /// in the compiled plugin lists' _data).
     pub class_backslash: bool,
-    /// The enclosing type node's spelling at FIRST declaration — a
-    /// backslash-spelled node is a distinct DOM position.
+    /// The spelling of the type node that created the plugin's key: the
+    /// earliest node, in node order, of the first scope read declaring it —
+    /// a backslash-spelled node is a distinct DOM position.
     pub target_backslash: bool,
     pub source: Source,
     /// Declaration order, for breaking `sort_order` ties the way Magento does: by where the
-    /// plugin was first declared — `(area_rank, module load_order, line)`. Global (rank 0)
-    /// before area overlay (rank 1); set on first insert, preserved across attribute merges.
+    /// plugin's key was created — `(area_rank, module load_order, line)`. Global (rank 0)
+    /// before area overlay (rank 1); set on first insert, moved only when an earlier spelling
+    /// node of the same scope read declares the plugin, preserved across attribute merges.
     pub order_key: (u8, u32, u32),
     /// The compiled entry lists `disabled` before `instance` (see [`PluginFold`]).
     pub disabled_before_instance: bool,
@@ -914,6 +916,18 @@ fn merge_file_plugins(cfg: &mut AreaConfig, p: &Parsed) {
                     Some(i) => &mut existing.parts[i],
                     None => {
                         let at = existing.parts.partition_point(|part| part.node_pos <= node_pos);
+                        // A spelling whose node comes before every spelling
+                        // seen so far, in the scope read that first declared
+                        // the plugin: that node is mapped first, so IT creates
+                        // the plugin's key, and the key's place among the
+                        // type's plugins follows this declaration, not the
+                        // first file's. (A vendor module on `\X` and a project
+                        // module disabling the plugin on `X`, where `X`'s node
+                        // already came from an earlier module.)
+                        if at == 0 && existing.base.is_none() {
+                            existing.target_backslash = rp.target_backslash;
+                            existing.order_key = (area_rank, p.load_order as u32, rp.line);
+                        }
                         existing.parts.insert(
                             at,
                             PluginPart {
