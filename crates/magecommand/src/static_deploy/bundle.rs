@@ -103,6 +103,7 @@ use std::path::{Path, PathBuf};
 
 use super::less::{is_module_segment, theme_chain, ModuleRef, ThemeRef};
 use super::requirejs;
+use magecommand_engine::phpexport::php_json_string;
 
 /// Faults reuse the static-deploy error shape (theme/module/file provenance +
 /// message), like [`super::requirejs`].
@@ -755,63 +756,6 @@ pub fn php_json_encode_map_opts(entries: &[(&str, &str)], escape_slashes: bool) 
     }
     out.push('}');
     out
-}
-
-/// One JSON string literal, appended to `out`. Runs of bytes that need no
-/// escaping (printable ASCII) are copied as whole slices; escapes are written
-/// without a per-character `format!` — this encodes every bundled file's body.
-fn php_json_string(s: &str, out: &mut String, escape_slashes: bool) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    fn push_u(out: &mut String, cp: u32) {
-        out.push_str("\\u");
-        for shift in [12, 8, 4, 0] {
-            out.push(HEX[((cp >> shift) & 0xF) as usize] as char);
-        }
-    }
-    out.push('"');
-    let bytes = s.as_bytes();
-    let mut run = 0; // start of the pending unescaped run
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        let plain = (0x20..0x80).contains(&b) && b != b'"' && b != b'\\'
-            && !(escape_slashes && b == b'/');
-        if plain {
-            i += 1;
-            continue;
-        }
-        out.push_str(&s[run..i]);
-        if b < 0x80 {
-            match b {
-                b'"' => out.push_str("\\\""),
-                b'\\' => out.push_str("\\\\"),
-                b'/' => out.push_str("\\/"),
-                0x08 => out.push_str("\\b"),
-                0x09 => out.push_str("\\t"),
-                0x0a => out.push_str("\\n"),
-                0x0c => out.push_str("\\f"),
-                0x0d => out.push_str("\\r"),
-                _ => push_u(out, b as u32), // the remaining control chars
-            }
-            i += 1;
-        } else {
-            // A non-ASCII char starts here (`i` is on a char boundary: every
-            // byte before it was consumed as ASCII or as a whole char).
-            let c = s[i..].chars().next().expect("char boundary");
-            let cp = c as u32;
-            if cp <= 0xFFFF {
-                push_u(out, cp);
-            } else {
-                let v = cp - 0x1_0000;
-                push_u(out, 0xD800 + (v >> 10));
-                push_u(out, 0xDC00 + (v & 0x3FF));
-            }
-            i += c.len_utf8();
-        }
-        run = i;
-    }
-    out.push_str(&s[run..]);
-    out.push('"');
 }
 
 /// The straightforward per-char encoder [`php_json_string`] must match.

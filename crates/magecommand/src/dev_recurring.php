@@ -17,8 +17,11 @@ require getcwd() . '/app/bootstrap.php';
 $output = new \Symfony\Component\Console\Output\ConsoleOutput();
 try {
     $cli = new \Magento\Framework\Console\Cli('Magento CLI');
-    $command = $cli->find('setup:upgrade');
     $get = static fn (object $o, string $property) => (fn () => $this->$property)->call($o);
+    // The command straight from the setup service manager, as SetupCommandLoader
+    // creates it: find() would construct every module's console command first
+    // (and, on a cold cache, build the config those constructors read).
+    $command = $get($cli, 'serviceManager')->get(\Magento\Setup\Console\Command\UpgradeCommand::class);
     $installer = $get($command, 'installerFactory')
         ->create(new \Magento\Framework\Setup\ConsoleLogger($output));
     $call = static fn (string $method, ...$args) => (fn () => $this->$method(...$args))->call($installer);
