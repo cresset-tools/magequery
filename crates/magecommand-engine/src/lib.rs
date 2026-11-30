@@ -19,6 +19,7 @@ pub mod codegen;
 pub mod compiled_interceptor;
 pub mod compare;
 pub mod definitions;
+pub mod eventconfig;
 pub mod fused;
 mod genequiv;
 pub mod interception;

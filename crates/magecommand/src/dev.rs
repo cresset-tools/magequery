@@ -187,9 +187,27 @@ fn prepare_runtime(mage: &Magento, previous: Vec<String>, caches: bool) -> std::
         Ok(serialized) => entries.push(("GLOBAL__DICONFIG", CacheType::Config, serialized)),
         Err(why) => notes.push(format!("config cache: GLOBAL__DICONFIG left for PHP to build ({why})")),
     }
+    // `Event\Config\Data` caches each scope's own events.xml merge, under
+    // `<scope>::event_config_cache`, in the compiled-config cache.
+    let mut scopes: Vec<String> = magecommand_engine::areaconfig::AREA_CODES.iter().map(|(_, c)| c.to_string()).collect();
+    scopes.extend(magecommand_engine::areaconfig::custom_area_codes(mage));
+    let event_ids: Vec<(String, String)> =
+        scopes.iter().map(|scope| (cache_id(&format!("{scope}::event_config_cache")), scope.clone())).collect();
+    for (id, scope) in &event_ids {
+        match magecommand_engine::eventconfig::event_config_json(mage, scope) {
+            Ok(json) => entries.push((id.as_str(), CacheType::CompiledConfig, json)),
+            Err(why) => notes.push(format!("config cache: {id} left for PHP to build ({why})")),
+        }
+    }
     lines.extend(mage.fill_config_cache(&entries)?);
     lines.extend(notes);
     Ok(lines)
+}
+
+/// `Cache\Core::_unifyId` minus the prefix: uppercased, every character
+/// outside `[a-zA-Z0-9_]` replaced by `_`.
+fn cache_id(id: &str) -> String {
+    id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_ascii_uppercase() } else { '_' }).collect()
 }
 
 /// The classes `generated/code` holds, named by each file's own declaration
