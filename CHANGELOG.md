@@ -51,6 +51,13 @@ relabelled. See "Releases: commit subjects are the changelog" in CLAUDE.md.
 [8c23d6a55]: https://github.com/cresset-tools/magequery/commit/8c23d6a55
 
 
+## [0.30.1](https://github.com/cresset-tools/magequery/compare/magequery-v0.30.0...magequery-v0.30.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **magequery:** place a plugin by its earliest type node, not its first file ([#259](https://github.com/cresset-tools/magequery/issues/259)) ([e0f5fb5](https://github.com/cresset-tools/magequery/commit/e0f5fb54e13f8eceb9c69aa99cd43221045ce7f4))
+
 ## [0.30.0](https://github.com/cresset-tools/magequery/compare/magequery-v0.29.0...magequery-v0.30.0) (2026-11-27)
 
 
