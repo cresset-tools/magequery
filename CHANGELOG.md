@@ -51,6 +51,13 @@ relabelled. See "Releases: commit subjects are the changelog" in CLAUDE.md.
 [8c23d6a55]: https://github.com/cresset-tools/magequery/commit/8c23d6a55
 
 
+## [0.30.2](https://github.com/cresset-tools/magequery/compare/magequery-v0.30.1...magequery-v0.30.2) (2026-11-30)
+
+
+### Performance Improvements
+
+* **magecommand:** dev upgrade prefills the plugin list, fixes chained DI constants, ports Loki's recurring ([#258](https://github.com/cresset-tools/magequery/issues/258)) ([d0dd2ab](https://github.com/cresset-tools/magequery/commit/d0dd2ab8ed056cb93db5030f015cd2aff658b426))
+
 ## [0.30.1](https://github.com/cresset-tools/magequery/compare/magequery-v0.30.0...magequery-v0.30.1) (2026-11-30)
 
 
