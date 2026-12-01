@@ -31,6 +31,11 @@ pub(crate) struct Index {
     /// Modules read from an [`OpenOptions::extra_app_code`] directory: their source
     /// root on disk → the `app/code/<Vendor>/<Module>` path they are compiled as.
     pub mounts: HashMap<PathBuf, PathBuf>,
+    /// Where `env.php`, `config.php` and the primary `di.xml`/`db_schema.xml` are read:
+    /// [`OpenOptions::config_dir`], else `<root>/app/etc`.
+    pub config_dir: PathBuf,
+    /// [`OpenOptions::config_dir`] as given, when set.
+    pub config_override: Option<PathBuf>,
 }
 
 /// How [`Index::build`] decides which modules exist and in what order.
@@ -47,6 +52,11 @@ pub struct OpenOptions {
     /// `app/code`, which is what Magento's integration-test bootstrap does with
     /// `dev/tests/integration/_files`.
     pub extra_app_code: Vec<PathBuf>,
+    /// Read the deployment and primary config (`env.php`, `config.php`, `di.xml`,
+    /// `db_schema.xml`) from this directory instead of `app/etc`: Magento's
+    /// `DirectoryList::CONFIG`, which an integration-test sandbox moves to
+    /// `<sandbox>/etc` through `MAGE_DIRS`. Code is still read from the root.
+    pub config_dir: Option<PathBuf>,
 }
 
 /// The slice of a composer package `deps`/`info` need: who it is, where it lives (to map
@@ -79,10 +89,11 @@ struct Discoveries {
 
 impl Index {
     pub fn build(root: &Path, vfs: Arc<Vfs>, opts: &OpenOptions) -> Result<Index> {
-        let config_php = root.join("app/etc/config.php");
+        let etc = opts.config_dir.clone().unwrap_or_else(|| root.join("app/etc"));
+        let config_php = etc.join("config.php");
         // Without config.php, the skeleton's app/etc/di.xml is what marks a root.
         let is_root = if opts.all_modules {
-            config_php.is_file() || root.join("app/etc/di.xml").is_file()
+            config_php.is_file() || etc.join("di.xml").is_file()
         } else {
             config_php.is_file()
         };
@@ -106,7 +117,7 @@ impl Index {
                 file: config_php.clone(),
                 detail,
             })?;
-            merge_env_modules(root, &vfs, &mut modules, &mut diagnostics);
+            merge_env_modules(&etc, &vfs, &mut modules, &mut diagnostics);
             Some(modules)
         };
         prof("config.php read+parse", &_p);
@@ -261,6 +272,8 @@ impl Index {
             packages,
             library_paths,
             mounts,
+            config_dir: etc,
+            config_override: opts.config_dir.clone(),
         })
     }
 }
@@ -433,8 +446,8 @@ enum Probe {
 /// off, and adds ones `config.php` lacks at the end of the load order. Rare, but every
 /// runtime answer (and `setup:upgrade`) honours it. An unreadable `env.php` is left to the
 /// commands that need it.
-fn merge_env_modules(root: &Path, vfs: &Vfs, modules: &mut Vec<(ModuleName, bool)>, diags: &mut Vec<Diagnostic>) {
-    let env = root.join("app/etc/env.php");
+fn merge_env_modules(etc: &Path, vfs: &Vfs, modules: &mut Vec<(ModuleName, bool)>, diags: &mut Vec<Diagnostic>) {
+    let env = etc.join("env.php");
     if !env.is_file() {
         return;
     }

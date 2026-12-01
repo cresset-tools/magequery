@@ -71,13 +71,13 @@ impl Magento {
 
     /// `install/date` in the merged deployment config (`config.php`, then `env.php`).
     fn is_installed(&self) -> bool {
-        let root = self.root();
+        let etc = self.config_dir();
         let vfs = &self.index.vfs;
         let has_date = |v: crate::phparray::PhpValue| {
             v.get("install").and_then(|i| i.get("date")).is_some_and(|d| !matches!(d, crate::phparray::PhpValue::Null))
         };
-        crate::deploy::read_env(root, vfs).is_ok_and(has_date)
-            || crate::deploy::read_config_php(root, vfs).is_ok_and(has_date)
+        crate::deploy::read_env(etc, vfs).is_ok_and(has_date)
+            || crate::deploy::read_config_php(etc, vfs).is_ok_and(has_date)
     }
 
     fn check_patches(&self, live: &LiveSetupState, status: &mut DbStatus) {

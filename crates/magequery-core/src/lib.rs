@@ -284,7 +284,7 @@ impl Magento {
         self.di.get_or_init(|| {
             let mut diagnostics = Vec::new();
             let index = engine::di::build(
-                &self.index.root,
+                &self.index.config_dir,
                 &self.index.modules,
                 &self.index.vfs,
                 &mut diagnostics,
@@ -426,6 +426,13 @@ impl Magento {
     /// The installation root this handle was opened on.
     pub fn root(&self) -> &Path {
         &self.index.root
+    }
+
+    /// Magento's config directory (`DirectoryList::CONFIG`): `<root>/app/etc`, or
+    /// [`OpenOptions::config_dir`]. `env.php`, `config.php` and the primary `di.xml` and
+    /// `db_schema.xml` are read from here.
+    pub fn config_dir(&self) -> &Path {
+        &self.index.config_dir
     }
 
     /// A source file's content as this handle sees it: the overlay's version for paths
@@ -618,7 +625,7 @@ impl Magento {
                 self.index.packages.iter().find(|p| p.name.ends_with(suffix))
             });
 
-        let env = deploy::read_env(&self.index.root, &self.index.vfs).ok();
+        let env = deploy::read_env(&self.index.config_dir, &self.index.vfs).ok();
         let mode = env
             .as_ref()
             .and_then(|e| e.get("MAGE_MODE"))
@@ -884,7 +891,7 @@ impl Magento {
         let (websites, store_groups, store_views) = match db_counts {
             Some((w, g, s)) => (Some(w), Some(g), Some(s)),
             None => {
-                let config_php = deploy::read_config_php(&self.index.root, &self.index.vfs).ok();
+                let config_php = deploy::read_config_php(&self.index.config_dir, &self.index.vfs).ok();
                 let section = |name: &str| {
                     config_php.as_ref()?.get("scopes")?.get(name)?.as_array()
                 };
@@ -1260,6 +1267,40 @@ mod handle_tests {
         let m = super::Magento::open(&tree.0).unwrap();
         let got: Vec<(&str, bool)> = m.modules().iter().map(|m| (m.name.as_str(), m.enabled)).collect();
         assert_eq!(got, [("Acme_A", true), ("Acme_B", false), ("Acme_C", true)]);
+    }
+
+    /// An integration-test sandbox moves Magento's config directory to `<sandbox>/etc`:
+    /// with `config_dir` set, the module list and deployment config come from there
+    /// and the root's `app/etc` is ignored.
+    #[test]
+    fn config_dir_replaces_app_etc() {
+        let tree = TempTree::new("config-dir");
+        tree.touch("app/etc/di.xml");
+        let write = |rel: &str, body: &str| {
+            let path = tree.0.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        write("app/etc/config.php", "<?php\nreturn ['modules' => ['Acme_A' => 1, 'Acme_B' => 1]];\n");
+        write("app/etc/env.php", "<?php\nreturn ['db' => ['connection' => ['default' => ['dbname' => 'shop']]]];\n");
+        write("sandbox/etc/config.php", "<?php\nreturn ['modules' => ['Acme_A' => 1, 'Acme_B' => 0]];\n");
+        write("sandbox/etc/env.php", "<?php\nreturn ['db' => ['connection' => ['default' => ['dbname' => 'shop_it']]]];\n");
+        for m in ["A", "B"] {
+            module_xml(&tree, &format!("app/code/Acme/{m}"), &format!("Acme_{m}"), &[]);
+        }
+
+        let mut opts = super::OpenOptions::default();
+        opts.config_dir = Some(tree.0.join("sandbox/etc"));
+        let m = super::Magento::open_with_options(&tree.0, &opts).unwrap();
+        assert_eq!(m.config_dir(), tree.0.join("sandbox/etc"));
+        let got: Vec<(&str, bool)> = m.modules().iter().map(|m| (m.name.as_str(), m.enabled)).collect();
+        assert_eq!(got, [("Acme_A", true), ("Acme_B", false)]);
+        let db = m.db_config().unwrap();
+        assert_eq!(db.connections[0].dbname, "shop_it");
+
+        let default = super::Magento::open(&tree.0).unwrap();
+        assert_eq!(default.config_dir(), tree.0.join("app/etc"));
+        assert_eq!(default.db_config().unwrap().connections[0].dbname, "shop");
     }
 
     /// A module symlinked into app/code (how one under development is linked into a

@@ -280,7 +280,7 @@ impl Doctor<'_> {
         for name in &check.in_config_not_on_disk {
             // Anchor the finding on the module's own line in config.php so editors can
             // point (and quick-fix) there.
-            let config_php = self.mage.root().join("app/etc/config.php");
+            let config_php = self.mage.config_dir().join("config.php");
             let line = self
                 .mage
                 .read_source(&config_php)
@@ -349,7 +349,7 @@ impl Doctor<'_> {
         if disabled.is_empty() {
             return;
         }
-        let config_php = self.mage.root().join("app/etc/config.php");
+        let config_php = self.mage.config_dir().join("config.php");
         let config_text = self.mage.read_source(&config_php).ok().unwrap_or_default();
         for m in &disabled {
             let needle = format!("'{}'", m.name);
@@ -483,7 +483,7 @@ impl Doctor<'_> {
         }
 
         let listed = &modules[first].name;
-        let config_php = self.mage.root().join("app/etc/config.php");
+        let config_php = self.mage.config_dir().join("config.php");
         let needle = format!("'{listed}'");
         let line = self
             .mage

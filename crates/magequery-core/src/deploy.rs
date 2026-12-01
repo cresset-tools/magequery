@@ -14,14 +14,16 @@ use crate::model::{
 use crate::engine::vfs::Vfs;
 use crate::phparray::{self, PhpValue};
 
-/// Parse `app/etc/env.php` into its `PhpValue` tree.
-pub(crate) fn read_env(root: &Path, vfs: &Vfs) -> Result<PhpValue> {
-    read_php(&root.join("app/etc/env.php"), vfs)
+/// Parse `env.php` in the config directory (`app/etc`, see [`crate::Magento::config_dir`])
+/// into its `PhpValue` tree.
+pub(crate) fn read_env(etc: &Path, vfs: &Vfs) -> Result<PhpValue> {
+    read_php(&etc.join("env.php"), vfs)
 }
 
-/// Parse `app/etc/config.php` into its `PhpValue` tree (whole file, for the `system` node).
-pub(crate) fn read_config_php(root: &Path, vfs: &Vfs) -> Result<PhpValue> {
-    read_php(&root.join("app/etc/config.php"), vfs)
+/// Parse `config.php` in the config directory into its `PhpValue` tree (whole file, for
+/// the `system` node).
+pub(crate) fn read_config_php(etc: &Path, vfs: &Vfs) -> Result<PhpValue> {
+    read_php(&etc.join("config.php"), vfs)
 }
 
 fn read_php(path: &Path, vfs: &Vfs) -> Result<PhpValue> {

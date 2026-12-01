@@ -122,7 +122,10 @@ Read-only checks a deploy runs to decide whether the slow steps have work, with
 `bin/magento`'s exit codes: 0 = nothing to do, 2 = work to do, 1 = error.
 
 - `magecommand db status` → `setup:db:status` (schema, patches, module versions;
-  says whether the upgrade needs maintenance mode).
+  says whether the upgrade needs maintenance mode). For an integration-test
+  install, check the sandbox instead of the store: `--config-dir
+  dev/tests/integration/tmp/sandbox-<hash>/etc --extra-app-code
+  dev/tests/integration/_files`.
 - `magecommand config status` → `app:config:status`. Exit 1 also means "can't hash
   this config exactly" — fall back to `bin/magento app:config:status`.
 - `magecommand theme status` / `queue status` → Mage-OS's
