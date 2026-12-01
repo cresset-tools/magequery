@@ -146,6 +146,11 @@ enum DevCommand {
         /// Always run the whole setup:upgrade in PHP.
         #[arg(long)]
         full: bool,
+        /// Print how long each step took, why PHP ran, and which lines of
+        /// PHP's output its time went to (also when MAGECOMMAND_PROFILE is
+        /// set). With --json, a `timings` object.
+        #[arg(long)]
+        timings: bool,
     },
 }
 
@@ -767,8 +772,9 @@ pub fn cli_main() -> anyhow::Result<ExitCode> {
         Command::Config { command: ConfigCommand::Status } => status::config(cli.root, cli.json),
         Command::Theme { command: ThemeCommand::Status } => status::theme(cli.root, cli.json),
         Command::Queue { command: QueueCommand::Status } => status::queue(cli.root, cli.json),
-        Command::Dev { command: DevCommand::Upgrade { keep_generated, php_command, full } } => {
-            dev::upgrade(cli.root, cli.json, &dev::Options { keep_generated, php_command, full })
+        Command::Dev { command: DevCommand::Upgrade { keep_generated, php_command, full, timings } } => {
+            let timings = timings || std::env::var_os("MAGECOMMAND_PROFILE").is_some();
+            dev::upgrade(cli.root, cli.json, &dev::Options { keep_generated, php_command, full, timings })
         }
         Command::Di { command } => match command {
             DiCommand::Compile {
