@@ -5,10 +5,10 @@
 //! whole `setup:upgrade` for a schema change, patch or config import. With no PHP
 //! to run, it says what is left and exits 2.
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use magequery_core::Magento;
@@ -26,6 +26,26 @@ pub struct Options {
     pub keep_generated: bool,
     pub php_command: Option<String>,
     pub full: bool,
+    pub timings: bool,
+}
+
+/// Wall time per step, for `--timings`.
+struct Phases {
+    last: Instant,
+    list: Vec<(String, Duration)>,
+}
+
+impl Phases {
+    fn new(start: Instant) -> Self {
+        Self { last: start, list: Vec::new() }
+    }
+
+    /// Ends the step running since the previous mark.
+    fn mark(&mut self, name: &str) {
+        let now = Instant::now();
+        self.list.push((name.to_owned(), now - self.last));
+        self.last = now;
+    }
 }
 
 pub fn upgrade(root: Option<PathBuf>, json: bool, opts: &Options) -> Result<ExitCode> {
@@ -37,6 +57,8 @@ pub fn upgrade(root: Option<PathBuf>, json: bool, opts: &Options) -> Result<Exit
         bail!("MAGE_MODE is production: `magecommand dev upgrade` is for development; run bin/magento setup:upgrade");
     }
     let php = php_command(mage.root(), opts.php_command.as_deref())?;
+    let mut phases = Phases::new(start);
+    phases.mark("open project");
 
     let mut needs_php: Vec<String> = Vec::new();
     let mut done: Vec<String> = Vec::new();
@@ -59,6 +81,7 @@ pub fn upgrade(root: Option<PathBuf>, json: bool, opts: &Options) -> Result<Exit
         }
         EnvPhpUpdate::CannotReproduce(why) => needs_php.push(why),
     }
+    phases.mark("env.php");
 
     // 2. config.php, before anything reads the module list (as Installer does).
     match mage.upgraded_config_php().map_err(|e| anyhow!(e))? {
@@ -81,6 +104,7 @@ pub fn upgrade(root: Option<PathBuf>, json: bool, opts: &Options) -> Result<Exit
         }
         ConfigPhpUpdate::CannotReproduce(why) => needs_php.push(why),
     }
+    phases.mark("config.php");
 
     // 3. Everything that would need PHP.
     let check = if needs_php.is_empty() {
@@ -89,6 +113,7 @@ pub fn upgrade(root: Option<PathBuf>, json: bool, opts: &Options) -> Result<Exit
         DevUpgradeCheck::default()
     };
     needs_php.extend(check.needs_php.iter().cloned());
+    phases.mark("upgrade check");
 
     // 4. Caches; then the whole setup:upgrade when anything outside the
     //    recurring scripts needs PHP.
@@ -97,10 +122,11 @@ pub fn upgrade(root: Option<PathBuf>, json: bool, opts: &Options) -> Result<Exit
             Ok(lines) => done.extend(lines),
             Err(e) => needs_php.push(e.to_string()),
         }
+        phases.mark("clean caches");
     }
     if !needs_php.is_empty() {
         needs_php.extend(check.recurring_php.iter().map(|n| format!("{}: {}", n.module, n.reason)));
-        let report = Report { json, done: &done, skipped: &check.recurring_skipped, start };
+        let report = Report { json, done: &done, skipped: &check.recurring_skipped, start, opts, php: php.as_deref(), phases: phases.list };
         return whole_upgrade(mage.root(), php.as_deref(), opts, &needs_php, &report);
     }
 
@@ -116,8 +142,10 @@ pub fn upgrade(root: Option<PathBuf>, json: bool, opts: &Options) -> Result<Exit
             n += empty_dir(&path).with_context(|| format!("emptying {}", path.display()))?;
         }
         done.push(format!("generated files: emptied {} ({n} entries)", GENERATED.join(", ")));
+        phases.mark("empty generated files");
     }
     done.extend(mage.dev_upgrade_apply(&check).map_err(|e| anyhow!(e))?);
+    phases.mark("native recurring work");
 
     // 6. The recurring scripts only PHP can run. Its boot would regenerate the
     //    code and rebuild the caches just emptied, slowly; write what it would
@@ -128,8 +156,9 @@ pub fn upgrade(root: Option<PathBuf>, json: bool, opts: &Options) -> Result<Exit
             Ok(lines) => done.extend(lines),
             Err(why) => done.push(format!("generated code and config cache: left for PHP to build ({why})")),
         }
+        phases.mark("generated code and config caches");
     }
-    let report = Report { json, done: &done, skipped: &check.recurring_skipped, start };
+    let report = Report { json, done: &done, skipped: &check.recurring_skipped, start, opts, php: php.as_deref(), phases: phases.list };
     if !check.recurring_php.is_empty() {
         return recurring_scripts(mage.root(), php.as_deref(), &check, &report);
     }
@@ -141,11 +170,13 @@ pub fn upgrade(root: Option<PathBuf>, json: bool, opts: &Options) -> Result<Exit
             "done": done,
             "recurring_skipped": check.recurring_skipped,
             "elapsed_ms": ms,
+            "timings": report.timings_json(&[], &[]),
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
         report.print_done();
         println!("{}", style::pass(&format!("Nothing to upgrade; done natively in {ms} ms.")));
+        report.print_timings(&[], &[]);
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -293,7 +324,14 @@ struct Report<'a> {
     done: &'a [String],
     skipped: &'a [String],
     start: Instant,
+    opts: &'a Options,
+    php: Option<&'a [String]>,
+    /// The native steps' wall times, in order.
+    phases: Vec<(String, Duration)>,
 }
+
+/// PHP output lines that took at least this long are listed in the timings.
+const SLOW_LINE: Duration = Duration::from_millis(50);
 
 impl Report<'_> {
     fn print_done(&self) {
@@ -304,6 +342,136 @@ impl Report<'_> {
             println!("{}", style::dim(&format!("recurring scripts with nothing to do: {}", self.skipped.join(", "))));
         }
     }
+
+    /// The PHP output lines worth listing, slowest first, each with the
+    /// reason PHP ran its module when the line names one
+    /// (`Module 'X': running …`).
+    fn slow_lines<'r>(&self, php_lines: &'r [(String, Duration)], reasons: &'r [String]) -> Vec<(&'r str, Duration, Option<&'r str>)> {
+        let mut slow: Vec<(&str, Duration, Option<&str>)> = php_lines
+            .iter()
+            .filter(|(_, d)| *d >= SLOW_LINE)
+            .map(|(line, d)| {
+                let module = line.strip_prefix("Module '").and_then(|r| r.split_once('\'')).map(|(m, _)| m);
+                // A module can have both kinds; pair `data recurring` with
+                // the RecurringData reason and `schema recurring` with the other.
+                let data = line.contains("data recurring");
+                let reason = module.and_then(|m| {
+                    let of_module: Vec<&str> =
+                        reasons.iter().filter_map(|r| r.strip_prefix(m).and_then(|r| r.strip_prefix(": "))).collect();
+                    of_module.iter().find(|r| r.contains("RecurringData") == data).or(of_module.first()).copied()
+                });
+                (line.as_str(), *d, reason)
+            })
+            .collect();
+        slow.sort_by(|a, b| b.1.cmp(&a.1));
+        slow
+    }
+
+    /// `--timings` for `--json`: `null` without it.
+    fn timings_json(&self, php_lines: &[(String, Duration)], reasons: &[String]) -> serde_json::Value {
+        if !self.opts.timings {
+            return serde_json::Value::Null;
+        }
+        let php_total: Duration = php_lines.iter().map(|(_, d)| *d).sum();
+        serde_json::json!({
+            "magecommand_version": env!("CARGO_PKG_VERSION"),
+            "php_command": self.php.map(|p| p.join(" ")),
+            "steps_ms": self.phases.iter().map(|(n, d)| serde_json::json!([n, d.as_millis()])).collect::<Vec<_>>(),
+            "php_ms": php_total.as_millis(),
+            "php_reasons": reasons,
+            "php_lines_ms": self.slow_lines(php_lines, reasons).iter()
+                .map(|(l, d, r)| serde_json::json!({"line": l, "ms": d.as_millis(), "reason": r}))
+                .collect::<Vec<_>>(),
+            "total_ms": self.start.elapsed().as_millis(),
+        })
+    }
+
+    /// `--timings` for people: to stderr, after the run.
+    fn print_timings(&self, php_lines: &[(String, Duration)], reasons: &[String]) {
+        if !self.opts.timings {
+            return;
+        }
+        let php = self.php.map(|p| p.join(" ")).unwrap_or_else(|| "none".to_owned());
+        eprintln!();
+        eprintln!("timings (magecommand {}, php: {php}):", env!("CARGO_PKG_VERSION"));
+        for (name, d) in &self.phases {
+            eprintln!("  {:>7} ms  {name}", d.as_millis());
+        }
+        if !php_lines.is_empty() {
+            let total: Duration = php_lines.iter().map(|(_, d)| *d).sum();
+            eprintln!("  {:>7} ms  PHP", total.as_millis());
+        }
+        eprintln!("  {:>7} ms  total", self.start.elapsed().as_millis());
+        if !reasons.is_empty() {
+            eprintln!("why PHP ran:");
+            for r in reasons {
+                eprintln!("  {r}");
+            }
+        }
+        let slow = self.slow_lines(php_lines, reasons);
+        if !slow.is_empty() {
+            eprintln!("PHP time by output line (from the line until the next, {} ms or more):", SLOW_LINE.as_millis());
+            for (line, d, reason) in slow {
+                match reason {
+                    Some(r) => eprintln!("  {:>7} ms  {line}  [{r}]", d.as_millis()),
+                    None => eprintln!("  {:>7} ms  {line}", d.as_millis()),
+                }
+            }
+        }
+    }
+}
+
+/// Runs PHP. With `--timings` its stdout is read line by line (and passed
+/// on), each line timed until the next one; the time before the first line
+/// is PHP's boot. Without, PHP keeps the terminal as before.
+fn run_php(mut cmd: Command, stdin: Option<&str>, report: &Report) -> Result<(std::process::ExitStatus, Vec<(String, Duration)>)> {
+    if stdin.is_some() {
+        cmd.stdin(Stdio::piped());
+    }
+    if !report.opts.timings {
+        if report.json {
+            cmd.stdout(std::io::stderr());
+        }
+        let mut child = cmd.spawn()?;
+        if let Some(input) = stdin {
+            child.stdin.take().context("PHP's stdin")?.write_all(input.as_bytes()).context("piping to PHP")?;
+        }
+        return Ok((child.wait()?, Vec::new()));
+    }
+    cmd.stdout(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    if let Some(input) = stdin {
+        child.stdin.take().context("PHP's stdin")?.write_all(input.as_bytes()).context("piping to PHP")?;
+    }
+    let stdout = child.stdout.take().context("PHP's stdout")?;
+    let mut lines = Vec::new();
+    let mut label = "(PHP boot, before its first line of output)".to_owned();
+    let mut last = Instant::now();
+    // PHP's output is passed on byte for byte (it need not be UTF-8); only
+    // the timing labels are decoded, lossily.
+    let mut reader = BufReader::new(stdout);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line).context("reading PHP's output")? == 0 {
+            break;
+        }
+        let forwarded = if report.json {
+            let mut err = std::io::stderr().lock();
+            err.write_all(&line).and_then(|()| err.flush())
+        } else {
+            let mut out = std::io::stdout().lock();
+            out.write_all(&line).and_then(|()| out.flush())
+        };
+        forwarded.context("passing on PHP's output")?;
+        let now = Instant::now();
+        let text = String::from_utf8_lossy(&line).trim().to_owned();
+        lines.push((std::mem::replace(&mut label, text), now - last));
+        last = now;
+    }
+    let status = child.wait()?;
+    lines.push((label, last.elapsed()));
+    Ok((status, lines))
 }
 
 /// How to run PHP, when something has to: `--php-command`, else
@@ -343,10 +511,12 @@ fn no_php(report: &Report, work: &str, reasons: &[String], recurring: &[Recurrin
             "done": report.done,
             "recurring_skipped": report.skipped,
             "elapsed_ms": ms,
+            "timings": report.timings_json(&[], reasons),
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
         report.print_done();
+        report.print_timings(&[], reasons);
         eprintln!("{}", style::warn(&format!("PHP is needed for {work}, and none was found:")));
         for r in reasons {
             eprintln!("  {r}");
@@ -377,20 +547,11 @@ fn recurring_scripts(root: &Path, php: Option<&[String]>, check: &DevUpgradeChec
     }
     let modules = serde_json::to_string(&check.recurring_modules())?;
     let mut cmd = Command::new(&php[0]);
-    cmd.args(&php[1..]).arg("--").arg(&modules).current_dir(root).stdin(Stdio::piped());
+    cmd.args(&php[1..]).arg("--").arg(&modules).current_dir(root);
     // Keep stdout for the JSON report; PHP's output goes to stderr then.
-    if report.json {
-        cmd.stdout(std::io::stderr());
-    }
-    let mut child = cmd.spawn().with_context(|| format!("running {}", php.join(" ")))?;
-    child
-        .stdin
-        .take()
-        .context("PHP's stdin")?
-        .write_all(RECURRING_RUNNER.as_bytes())
-        .context("piping the recurring runner to PHP")?;
-    let status = child.wait()?;
-    finish(report, "recurring setup scripts", &reasons, Some(&check.recurring_php), status)
+    let (status, lines) = run_php(cmd, Some(RECURRING_RUNNER), report)
+        .with_context(|| format!("running the recurring runner with {}", php.join(" ")))?;
+    finish(report, "recurring setup scripts", &reasons, Some(&check.recurring_php), status, &lines)
 }
 
 /// The whole `setup:upgrade`, terminal attached, after saying why.
@@ -409,17 +570,16 @@ fn whole_upgrade(
     if opts.keep_generated {
         cmd.arg("--keep-generated");
     }
-    if report.json {
-        cmd.stdout(std::io::stderr());
-    } else {
+    if !report.json {
         report.print_done();
         eprintln!("{}", style::warn("setup:upgrade needs PHP:"));
         for r in reasons {
             eprintln!("  {r}");
         }
     }
-    let status = cmd.status().with_context(|| format!("running {} bin/magento setup:upgrade", php.join(" ")))?;
-    finish(report, "setup:upgrade", reasons, None, status)
+    let (status, lines) =
+        run_php(cmd, None, report).with_context(|| format!("running {} bin/magento setup:upgrade", php.join(" ")))?;
+    finish(report, "setup:upgrade", reasons, None, status, &lines)
 }
 
 fn finish(
@@ -428,6 +588,7 @@ fn finish(
     reasons: &[String],
     recurring: Option<&[RecurringNeed]>,
     status: std::process::ExitStatus,
+    php_lines: &[(String, Duration)],
 ) -> Result<ExitCode> {
     let ms = report.start.elapsed().as_millis();
     if report.json {
@@ -440,12 +601,16 @@ fn finish(
             "recurring_skipped": report.skipped,
             "php_exit_code": status.code(),
             "elapsed_ms": ms,
+            "timings": report.timings_json(php_lines, reasons),
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
-    } else if status.success() {
-        eprintln!("{}", style::pass(&format!("Done in {ms} ms ({work} in PHP).")));
     } else {
-        eprintln!("{}", style::warn(&format!("{work} failed in PHP after {ms} ms")));
+        if status.success() {
+            eprintln!("{}", style::pass(&format!("Done in {ms} ms ({work} in PHP).")));
+        } else {
+            eprintln!("{}", style::warn(&format!("{work} failed in PHP after {ms} ms")));
+        }
+        report.print_timings(php_lines, reasons);
     }
     Ok(match status.code() {
         Some(0) => ExitCode::SUCCESS,

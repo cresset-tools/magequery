@@ -134,10 +134,15 @@ fn main() {
             let writer = std::thread::spawn(move || {
                 let _ = stdin.write_all(input.as_bytes());
             });
-            let stdout = BufReader::new(child.stdout.take().unwrap());
+            let mut stdout = BufReader::new(child.stdout.take().unwrap());
             let mut seen = 0usize;
-            for line in stdout.lines() {
-                let Ok(line) = line else { break };
+            let mut raw = Vec::new();
+            loop {
+                raw.clear();
+                if !matches!(stdout.read_until(b'\n', &mut raw), Ok(n) if n > 0) {
+                    break;
+                }
+                let line = String::from_utf8_lossy(&raw);
                 let Ok(rec) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };

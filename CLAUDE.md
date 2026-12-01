@@ -20,6 +20,10 @@ magequery does not.
   the hard 80%; the other commands are simpler projections of the same index.
 - **Library-first.** `magequery-core` computes and returns owned, structured data; it never
   prints, exits, or reads ambient state. The CLI is a thin renderer on top.
+- **Bytes from outside are not assumed UTF-8.** Child-process output (PHP, git) and files
+  on disk are read as bytes (`read_until(b'\n', ..)`), passed on unchanged, and decoded
+  with `String::from_utf8_lossy` only where text is shown or compared. `BufRead::lines`
+  is a disallowed method (`clippy.toml`), gated in CI.
 
 ## Architecture
 

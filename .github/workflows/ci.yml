@@ -17,7 +17,24 @@ env:
 # No rustfmt/clippy gate yet: the codebase uses intentional hand-alignment (see
 # CLAUDE.md's output-styling notes) that rustfmt would rewrite, and carries
 # known clippy warnings. Add those gates after a dedicated formatting/lint pass.
+# The `lint` job gates only the rules in clippy.toml.
 jobs:
+  lint:
+    name: clippy (clippy.toml rules only)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-bin: false
+          rustflags: ""
+      - uses: Swatinem/rust-cache@v2
+      # Every clippy lint off except the disallowed-method/type rules that
+      # clippy.toml configures; the order matters (the last flag wins).
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -A clippy::all -D clippy::disallowed_methods -D clippy::disallowed_types
+
+
   test:
     name: cargo test (${{ matrix.os }})
     # macos-latest runs on the self-hosted Mac mini for code from this repo;

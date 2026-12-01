@@ -1,0 +1,8 @@
+disallowed-methods = [
+    # Output of PHP, git and other child processes, and files on disk, need not be
+    # UTF-8: `lines()` fails on the first invalid byte (and a `?` on it skips the
+    # rest of the stream, and whatever cleanup follows). Read bytes with
+    # `read_until(b'\n', ..)` and decode with `String::from_utf8_lossy` only what
+    # is shown or compared.
+    { path = "std::io::BufRead::lines", reason = "fails on non-UTF-8 input; use read_until(b'\\n', ..) and decode lossily where text is needed" },
+]
