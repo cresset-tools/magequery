@@ -148,7 +148,7 @@ impl Magento {
     /// the deprecated `SET NAMES utf8` from every connection's `initStatements`
     /// (and the key itself when nothing is left).
     pub fn cleaned_env_php(&self) -> Result<EnvPhpUpdate> {
-        let path = self.root().join("app/etc/env.php");
+        let path = self.config_dir().join("env.php");
         let text = std::fs::read_to_string(&path).map_err(|source| Error::Io { file: path.clone(), source })?;
         let mut tree = crate::phparray::parse(&text).map_err(|detail| Error::Parse { file: path.clone(), detail })?;
         let mut modified = false;
@@ -200,7 +200,7 @@ impl Magento {
     /// that `config.php` disables staying at 0, and modules no longer on disk
     /// dropped. The other sections keep their place and content.
     pub fn upgraded_config_php(&self) -> Result<ConfigPhpUpdate> {
-        let path = self.root().join("app/etc/config.php");
+        let path = self.config_dir().join("config.php");
         let text = std::fs::read_to_string(&path).map_err(|source| Error::Io { file: path.clone(), source })?;
         let tree = crate::phparray::parse(&text).map_err(|detail| Error::Parse { file: path.clone(), detail })?;
         match tree.to_magento_php_file() {
@@ -271,7 +271,7 @@ impl Magento {
     /// all; a check that cannot decide adds a reason instead.
     pub fn dev_upgrade_check(&self) -> Result<DevUpgradeCheck> {
         let mut out = DevUpgradeCheck::default();
-        let env = deploy::read_env(self.root(), &self.index.vfs)?;
+        let env = deploy::read_env(self.config_dir(), &self.index.vfs)?;
         if env.get("MAGE_MODE").and_then(PhpValue::as_str) == Some("production") {
             return Err(Error::Db(
                 "MAGE_MODE is production: the fast setup:upgrade is for development only".into(),
@@ -673,7 +673,7 @@ impl Magento {
     /// frontend: a file backend's directory is emptied, a Redis backend's database
     /// flushed. Other backends are an error, for the caller to hand to PHP.
     pub fn clean_caches(&self) -> std::result::Result<Vec<String>, String> {
-        let env = deploy::read_env(self.root(), &self.index.vfs).map_err(|e| e.to_string())?;
+        let env = deploy::read_env(self.config_dir(), &self.index.vfs).map_err(|e| e.to_string())?;
         let cache = deploy::cache_config(&env);
         let redis = deploy::redis_config(&env);
         let mut done = Vec::new();
@@ -752,7 +752,7 @@ impl Magento {
     /// other type is left out with a line saying why. `Err` says why nothing was
     /// written (never a failure: PHP rebuilds the entries itself).
     pub fn fill_config_cache(&self, entries: &[(&str, CacheType, String)]) -> std::result::Result<Vec<String>, String> {
-        let env = deploy::read_env(self.root(), &self.index.vfs).map_err(|e| e.to_string())?;
+        let env = deploy::read_env(self.config_dir(), &self.index.vfs).map_err(|e| e.to_string())?;
         if !self.symfony_cache() {
             return Err("the framework's cache is not built on Symfony adapters".into());
         }
@@ -799,7 +799,12 @@ impl Magento {
             .find_map(|k| frontend.get(k).and_then(PhpValue::scalar_string).filter(|p| !p.is_empty()))
             .unwrap_or_else(|| {
                 use md5::{Digest, Md5};
-                let dir = format!("{}/app/etc/", self.real_root().display());
+                // DirectoryList::CONFIG: the root's app/etc, or the directory a sandbox
+                // points it at (MAGE_DIRS), as given.
+                let dir = match &self.index.config_override {
+                    Some(etc) => format!("{}/", etc.display()),
+                    None => format!("{}/app/etc/", self.real_root().display()),
+                };
                 let hex: String = Md5::digest(dir.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
                 format!("{}_", &hex[..3])
             });

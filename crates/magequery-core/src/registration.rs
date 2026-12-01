@@ -153,7 +153,7 @@ impl Magento {
                 p.for_type.as_str()
             )));
         }
-        if let Ok(env) = deploy::read_env(self.root(), &self.index.vfs) {
+        if let Ok(env) = deploy::read_env(self.config_dir(), &self.index.vfs) {
             if env.get("communication").is_some() {
                 return Err(Error::Unsupported("env.php defines communication topics".into()));
             }
@@ -175,7 +175,7 @@ impl Magento {
     /// unnoticed; any change to the files (even whitespace) changes the
     /// fingerprint, which errs towards running the upgrade.
     pub fn amqp_topology_fingerprint(&self) -> Result<Option<String>> {
-        let env = match deploy::read_env(self.root(), &self.index.vfs) {
+        let env = match deploy::read_env(self.config_dir(), &self.index.vfs) {
             Ok(v) => Php::from_value(&v)?,
             Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),

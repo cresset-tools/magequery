@@ -54,7 +54,7 @@ impl ConfigSet {
     /// later wins), then the `CONFIG__*` env-var overlay. `db_values` are `(scope, path,
     /// value)` rows from `core_config_data` (empty unless the DB source was fetched).
     pub(crate) fn build(
-        root: &std::path::Path,
+        etc: &std::path::Path,
         modules: &[Module],
         vfs: &Vfs,
         env: &PhpValue,
@@ -74,8 +74,8 @@ impl ConfigSet {
                     }
                 }
                 SysCfgSource::Initial => {
-                    let cfg_php_file = Some(root.join("app/etc/config.php"));
-                    let env_file = Some(root.join("app/etc/env.php"));
+                    let cfg_php_file = Some(etc.join("config.php"));
+                    let env_file = Some(etc.join("env.php"));
                     apply_system(&mut map, config_php.get("system"), ConfigSourceKind::ConfigPhp, cfg_php_file);
                     apply_system(&mut map, env.get("system"), ConfigSourceKind::EnvPhp, env_file);
                 }

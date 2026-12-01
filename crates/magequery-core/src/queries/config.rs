@@ -7,7 +7,7 @@ use crate::db;
 impl Magento {
     /// The database configuration from `app/etc/env.php` (`db` section).
     pub fn db_config(&self) -> Result<DbConfig> {
-        let env = deploy::read_env(&self.index.root, &self.index.vfs)?;
+        let env = deploy::read_env(&self.index.config_dir, &self.index.vfs)?;
         Ok(deploy::db_config(&env))
     }
 
@@ -17,12 +17,12 @@ impl Magento {
     /// a reachable database; the DB layer sits above config.xml and below the `system`
     /// overrides).
     pub fn config(&self, include_db: bool) -> Result<ConfigSet> {
-        let env = deploy::read_env(&self.index.root, &self.index.vfs).unwrap_or(phparray::PhpValue::Null);
+        let env = deploy::read_env(&self.index.config_dir, &self.index.vfs).unwrap_or(phparray::PhpValue::Null);
         let config_php =
-            deploy::read_config_php(&self.index.root, &self.index.vfs).unwrap_or(phparray::PhpValue::Null);
+            deploy::read_config_php(&self.index.config_dir, &self.index.vfs).unwrap_or(phparray::PhpValue::Null);
         let db_values = if include_db { self.fetch_core_config_data()? } else { Vec::new() };
         let order = self.system_config_source_order();
-        Ok(ConfigSet::build(&self.index.root, &self.index.modules, &self.index.vfs, &env, &config_php, db_values, &order))
+        Ok(ConfigSet::build(&self.index.config_dir, &self.index.modules, &self.index.vfs, &env, &config_php, db_values, &order))
     }
 
     /// The recognized system-config sources in ascending `sortOrder`, as declared by the
@@ -171,39 +171,39 @@ impl Magento {
     /// A [`Decryptor`] loaded with the `crypt.key`(s) from `env.php`, to decrypt encrypted
     /// config values (ChaCha20-Poly1305).
     pub fn decryptor(&self) -> Result<Decryptor> {
-        let env = deploy::read_env(&self.index.root, &self.index.vfs)?;
+        let env = deploy::read_env(&self.index.config_dir, &self.index.vfs)?;
         Ok(Decryptor::new(deploy::crypt_keys(&env)))
     }
 
     /// Redis/Valkey usages from `app/etc/env.php` (cache, page cache, session).
     pub fn redis_config(&self) -> Result<RedisConfig> {
-        let env = deploy::read_env(&self.index.root, &self.index.vfs)?;
+        let env = deploy::read_env(&self.index.config_dir, &self.index.vfs)?;
         Ok(deploy::redis_config(&env))
     }
 
     /// Session storage configuration (`session` section of `env.php`): the save handler and,
     /// for Redis/file handlers, where sessions live.
     pub fn session_config(&self) -> Result<SessionConfig> {
-        let env = deploy::read_env(&self.index.root, &self.index.vfs)?;
+        let env = deploy::read_env(&self.index.config_dir, &self.index.vfs)?;
         Ok(deploy::session_config(&env))
     }
 
     /// Cache configuration (`cache`/`cache_types` of `env.php`): the backend per frontend and
     /// the per-type enable flags.
     pub fn cache_config(&self) -> Result<CacheConfig> {
-        let env = deploy::read_env(&self.index.root, &self.index.vfs)?;
+        let env = deploy::read_env(&self.index.config_dir, &self.index.vfs)?;
         Ok(deploy::cache_config(&env))
     }
 
     /// Locking backend (`lock` section of `env.php`): the provider and its settings.
     pub fn lock_config(&self) -> Result<LockConfig> {
-        let env = deploy::read_env(&self.index.root, &self.index.vfs)?;
+        let env = deploy::read_env(&self.index.config_dir, &self.index.vfs)?;
         Ok(deploy::lock_config(&env))
     }
 
     /// Message-queue connections (`queue` section of `env.php`).
     pub fn queue_config(&self) -> Result<QueueConfig> {
-        let env = deploy::read_env(&self.index.root, &self.index.vfs)?;
+        let env = deploy::read_env(&self.index.config_dir, &self.index.vfs)?;
         Ok(deploy::queue_config(&env))
     }
 
@@ -228,7 +228,7 @@ impl Magento {
                 .or_else(|| cfg.connections.first()),
         }
         .ok_or_else(|| Error::Parse {
-            file: self.index.root.join("app/etc/env.php"),
+            file: self.index.config_dir.join("env.php"),
             detail: match connection {
                 Some(n) => format!("no db connection named `{n}`"),
                 None => "no db connections configured".to_string(),
