@@ -447,15 +447,26 @@ fn run_php(mut cmd: Command, stdin: Option<&str>, report: &Report) -> Result<(st
     let mut lines = Vec::new();
     let mut label = "(PHP boot, before its first line of output)".to_owned();
     let mut last = Instant::now();
-    for line in BufReader::new(stdout).lines() {
-        let line = line.context("reading PHP's output")?;
-        if report.json {
-            eprintln!("{line}");
-        } else {
-            println!("{line}");
+    // PHP's output is passed on byte for byte (it need not be UTF-8); only
+    // the timing labels are decoded, lossily.
+    let mut reader = BufReader::new(stdout);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line).context("reading PHP's output")? == 0 {
+            break;
         }
+        let forwarded = if report.json {
+            let mut err = std::io::stderr().lock();
+            err.write_all(&line).and_then(|()| err.flush())
+        } else {
+            let mut out = std::io::stdout().lock();
+            out.write_all(&line).and_then(|()| out.flush())
+        };
+        forwarded.context("passing on PHP's output")?;
         let now = Instant::now();
-        lines.push((std::mem::replace(&mut label, line.trim().to_owned()), now - last));
+        let text = String::from_utf8_lossy(&line).trim().to_owned();
+        lines.push((std::mem::replace(&mut label, text), now - last));
         last = now;
     }
     let status = child.wait()?;
