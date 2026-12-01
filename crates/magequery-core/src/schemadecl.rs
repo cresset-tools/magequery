@@ -279,8 +279,9 @@ pub(crate) fn parse_schema_file(xml: &str) -> Res<Vec<(String, XTable)>> {
 }
 
 /// `FileResolverByModule` + `Reader\Filesystem`: every enabled module's
-/// `etc/db_schema.xml` in `config.php` order, then `app/etc/db_schema.xml` (required)
-/// and `app/etc/*/db_schema.xml`, merged into one document.
+/// `etc/db_schema.xml` in `config.php` order, then `db_schema.xml` (required) and
+/// `*/db_schema.xml` in the config directory ([`Magento::config_dir`], normally
+/// `app/etc`), merged into one document.
 pub(crate) fn merged_schema_xml(mage: &Magento) -> Res<Vec<(String, XTable)>> {
     let mut files: Vec<std::path::PathBuf> = mage
         .index
@@ -290,12 +291,12 @@ pub(crate) fn merged_schema_xml(mage: &Magento) -> Res<Vec<(String, XTable)>> {
         .map(|m| m.path.join("etc/db_schema.xml"))
         .filter(|p| p.is_file())
         .collect();
-    let primary = mage.root().join("app/etc/db_schema.xml");
+    let primary = mage.config_dir().join("db_schema.xml");
     if !primary.is_file() {
-        return Err("app/etc/db_schema.xml is missing".into());
+        return Err(format!("{} is missing", primary.display()));
     }
     files.push(primary);
-    if let Ok(entries) = std::fs::read_dir(mage.root().join("app/etc")) {
+    if let Ok(entries) = std::fs::read_dir(mage.config_dir()) {
         let mut extra: Vec<_> =
             entries.flatten().map(|e| e.path().join("db_schema.xml")).filter(|p| p.is_file()).collect();
         extra.sort();

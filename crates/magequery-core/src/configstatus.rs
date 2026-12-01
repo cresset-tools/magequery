@@ -92,10 +92,10 @@ impl Magento {
     /// `DeploymentConfig\Reader::load()`: config.php, then env.php over it with
     /// `array_replace_recursive`. A missing file is skipped, as Magento skips it.
     fn deployment_config(&self) -> Result<Php> {
-        let root = self.root();
+        let etc = self.config_dir();
         let vfs = &self.index.vfs;
         let mut merged = Php::Arr(Vec::new());
-        for file in [deploy::read_config_php(root, vfs), deploy::read_env(root, vfs)] {
+        for file in [deploy::read_config_php(etc, vfs), deploy::read_env(etc, vfs)] {
             let value = match file {
                 Ok(v) => v,
                 Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {

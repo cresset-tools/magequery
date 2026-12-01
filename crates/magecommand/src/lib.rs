@@ -109,7 +109,38 @@ enum DbCommand {
     /// Whether the database needs `setup:upgrade`: a native `bin/magento
     /// setup:db:status`. Exits 0 when up to date, 2 when an upgrade is
     /// required, 1 on error.
-    Status,
+    ///
+    /// For an integration-test install, point it at the sandbox:
+    /// `--config-dir dev/tests/integration/tmp/sandbox-<hash>/etc
+    /// --extra-app-code dev/tests/integration/_files`.
+    Status(DbStatusArgs),
+}
+
+/// `db status`'s options. Public so magequery's deprecated `db status` takes
+/// exactly the same ones.
+#[derive(clap::Args, Clone, Default)]
+pub struct DbStatusArgs {
+    /// Read env.php, config.php and the primary db_schema.xml from this
+    /// directory instead of app/etc (Magento's config directory, which an
+    /// integration-test sandbox moves to `<sandbox>/etc`). Relative to the
+    /// root.
+    #[arg(long, value_name = "DIR")]
+    config_dir: Option<PathBuf>,
+    #[command(flatten)]
+    modules: ModuleArgs,
+}
+
+/// `magecommand db status`: prints the report (or JSON) and returns the exit
+/// code, `bin/magento setup:db:status`'s: 0 up to date, 2 upgrade required. An
+/// error such as a store with no install date is `Err` (exit 1).
+pub fn db_status(root: &Path, args: &DbStatusArgs, json: bool) -> anyhow::Result<u8> {
+    let mut opts = args.modules.options(root)?;
+    if let Some(dir) = &args.config_dir {
+        let dir = if dir.is_absolute() { dir.clone() } else { root.join(dir) };
+        anyhow::ensure!(dir.is_dir(), "--config-dir: no such directory: {}", dir.display());
+        opts.config_dir = Some(dir);
+    }
+    status::db(root, &opts, json)
 }
 
 #[derive(Subcommand)]
@@ -679,7 +710,7 @@ Pass --target-platform mageos-4.0 if the store runs 4.0, or drop the flag."
 
 /// Which modules a compile sees, for a root that was never installed.
 #[derive(clap::Args, Clone, Default)]
-struct ModuleArgs {
+pub(crate) struct ModuleArgs {
     /// Ignore app/etc/config.php (it may not exist) and enable every module on
     /// disk, in the order Magento's installer would write them. For a root that
     /// is never installed itself, such as the one integration tests run from.
@@ -694,7 +725,7 @@ struct ModuleArgs {
 }
 
 impl ModuleArgs {
-    fn open(&self, root: &std::path::Path) -> anyhow::Result<magequery_core::Magento> {
+    fn options(&self, root: &std::path::Path) -> anyhow::Result<magequery_core::OpenOptions> {
         let mut opts = magequery_core::OpenOptions::default();
         opts.all_modules = self.all_modules;
         for dir in &self.extra_app_code {
@@ -702,6 +733,11 @@ impl ModuleArgs {
             anyhow::ensure!(dir.is_dir(), "--extra-app-code: no such directory: {}", dir.display());
             opts.extra_app_code.push(dir);
         }
+        Ok(opts)
+    }
+
+    fn open(&self, root: &std::path::Path) -> anyhow::Result<magequery_core::Magento> {
+        let opts = self.options(root)?;
         let hint = if self.all_modules || root.join("app/etc/config.php").is_file() {
             ""
         } else {
@@ -768,7 +804,10 @@ pub fn cli_main() -> anyhow::Result<ExitCode> {
 
     match cli.command {
         Command::Skill => unreachable!("handled above"),
-        Command::Db { command: DbCommand::Status } => status::db(cli.root, cli.json),
+        Command::Db { command: DbCommand::Status(args) } => {
+            let root = cli.root.clone().unwrap_or_else(|| PathBuf::from("."));
+            db_status(&root, &args, cli.json).map(ExitCode::from)
+        }
         Command::Config { command: ConfigCommand::Status } => status::config(cli.root, cli.json),
         Command::Theme { command: ThemeCommand::Status } => status::theme(cli.root, cli.json),
         Command::Queue { command: QueueCommand::Status } => status::queue(cli.root, cli.json),

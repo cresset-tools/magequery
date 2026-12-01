@@ -446,14 +446,14 @@ struct Parsed {
     file: Result<parse::DiFile, String>,
 }
 
-pub(crate) fn build(root: &Path, modules: &[Module], vfs: &Vfs, diags: &mut Vec<Diagnostic>) -> DiIndex {
+pub(crate) fn build(etc: &Path, modules: &[Module], vfs: &Vfs, diags: &mut Vec<Diagnostic>) -> DiIndex {
     // Enumerate di.xml files: Magento's "primary" config (where the framework-level
     // preferences live, e.g. CommandListInterface → CommandList) merged first, then each
     // module's global `etc/di.xml` plus `etc/<area>/di.xml`. Module load orders are
     // shifted by 1 so every primary file sorts before every module (they all share load
     // order 0; the sort is stable, so their glob order is preserved).
     let mut jobs: Vec<Job> = Vec::new();
-    for path in primary_di_files(root) {
+    for path in primary_di_files(etc) {
         // The plugin-list reader's primary glob is `{di.xml,*/di.xml}` — the
         // EXACT filename — where the ObjectManager config's is
         // `{*di.xml,*/*di.xml}`. So `app/etc/zz_di.xml` contributes
@@ -598,8 +598,7 @@ pub(crate) fn build(root: &Path, modules: &[Module], vfs: &Vfs, diags: &mut Vec<
 /// any file *ending in* `di.xml` directly in `app/etc/` plus one directory level below —
 /// in glob order (top-level matches sorted, then subdirectory matches sorted), so e.g. a
 /// project's `app/etc/zz_di.xml` merges after (and can override) `app/etc/di.xml`.
-fn primary_di_files(root: &Path) -> Vec<PathBuf> {
-    let etc = root.join("app/etc");
+fn primary_di_files(etc: &Path) -> Vec<PathBuf> {
     let entries = |dir: &Path| -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = crate::fsutil::read_dir_entries(dir)
             .into_iter()

@@ -433,7 +433,7 @@ impl Magento {
     #[doc(hidden)]
     pub fn indexer_config_hashes(&self) -> Result<Vec<(String, String)>> {
         let err = |detail: String| Error::Parse { file: "app/etc/env.php".into(), detail };
-        let env = deploy::read_env(self.root(), &self.index.vfs)?;
+        let env = deploy::read_env(self.config_dir(), &self.index.vfs)?;
         let keys = deploy::crypt_keys(&env);
         let key = keys.last().ok_or_else(|| err("no crypt key".into()))?;
         // `Encryptor::decodeKey`.

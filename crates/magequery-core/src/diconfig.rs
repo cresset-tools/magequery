@@ -99,7 +99,7 @@ impl Magento {
         let mut modules: Vec<_> = self.index.modules.iter().filter(|m| m.enabled).collect();
         modules.sort_by_key(|m| m.load_order);
         // App\Config\FileResolver for `primary`: `{di.xml,*/di.xml}` in app/etc.
-        let etc = self.root().join("app/etc");
+        let etc = self.config_dir().to_path_buf();
         let mut primary: Vec<std::path::PathBuf> = vec![etc.join("di.xml")];
         let mut dirs: Vec<std::path::PathBuf> = crate::fsutil::read_dir_entries(&etc)
             .into_iter()
