@@ -210,7 +210,8 @@ query over tables the virtual ones don't cover), and `--json` to parse results.
 **Runtime (env.php and live connections)**
 - `db info|ping`, `redis info|ping` — connections from `env.php`, plus a real
   connectivity test.
-- Does `setup:upgrade` have work to do (before or after a deploy)? → `db status` — a
+- Does `setup:upgrade` have work to do (before or after a deploy)? →
+  `magecommand db status` (magequery's `db status` is a deprecated alias) — a
   drop-in `bin/magento setup:db:status` in milliseconds: the declarative-schema diff,
   pending schema/data patches and `setup_module` version mismatches, each listed.
   Same exit status as Magento's (0 up to date, 2 upgrade required, 1 error), so a
@@ -241,7 +242,7 @@ query over tables the virtual ones don't cover), and `--json` to parse results.
   directory.
 - Everything about one class in a single view → `whatis '<Class>'`.
 - Which setup patches exist or are pending? → `patches [--db|--pending]` (for the
-  whole "is an upgrade needed" answer, `db status`).
+  whole "is an upgrade needed" answer, `magecommand db status`).
 
 ## Verifying a change landed
 

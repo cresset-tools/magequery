@@ -35,7 +35,7 @@ fn open(root: Option<PathBuf>) -> Result<Magento> {
 /// `db status`: exits 2 when an upgrade is required (including an unreachable
 /// database, as Magento does), and 1 on an error such as a store with no
 /// install date.
-pub fn db(root: &Path, opts: &magequery_core::OpenOptions, json: bool) -> Result<ExitCode> {
+pub fn db(root: &Path, opts: &magequery_core::OpenOptions, json: bool) -> Result<u8> {
     let mage = Magento::open_with_options(root, opts).map_err(|e| anyhow!(e))?;
     let status = mage.db_status().map_err(|e| anyhow!(e))?;
     if json {
@@ -46,7 +46,7 @@ pub fn db(root: &Path, opts: &magequery_core::OpenOptions, json: bool) -> Result
         }
         print!("{}", render_db(&status, mage.root()));
     }
-    Ok(exit(status.is_up_to_date()))
+    Ok(if status.is_up_to_date() { 0 } else { EXIT_WORK_TO_DO })
 }
 
 fn render_db(status: &DbStatus, root: &Path) -> String {

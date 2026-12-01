@@ -1232,7 +1232,7 @@ upgraded stores), filter and pending modes exact.
 
 ### `db status` (a native `setup:db:status`, done)
 
-`magequery db status [--json]` answers "does `setup:upgrade` have work to do" the way
+`magecommand db status [--json]` answers "does `setup:upgrade` have work to do" the way
 `bin/magento setup:db:status` does — same four validators, same exit status (0 up to date,
 2 upgrade required, 1 error) — so a deploy script (Deployer's `magento:upgrade` gate) can
 swap it in. ~40ms against Magento's ~1–4s. `Magento::db_status() -> DbStatus` in
@@ -1281,6 +1281,10 @@ better one**: where Magento is lossy or wrong, so is this, on purpose.
   fine, `null` values fail `isset`). Duplicate keys under one generated name resolve in
   `SHOW INDEXES` order, which is `information_schema.STATISTICS`'s natural order — keep its
   query free of `ORDER BY`.
+- **One command.** It lives in magecommand (the `bin/magento` replacements, with the
+  other upgrade gates). `magequery db status` is a hidden, deprecated alias that calls
+  `magecommand::db_status` with the same `DbStatusArgs`, so the two can't drift; it
+  warns on stderr and is to be removed in a later release.
 - **Integration-test installs** (`magecommand db status --config-dir <sandbox>/etc
   --extra-app-code dev/tests/integration/_files`): the test framework points Magento's
   config directory (`DirectoryList::CONFIG`) at `<sandbox>/etc` through `MAGE_DIRS`, and
