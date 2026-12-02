@@ -51,6 +51,15 @@ relabelled. See "Releases: commit subjects are the changelog" in CLAUDE.md.
 [8c23d6a55]: https://github.com/cresset-tools/magequery/commit/8c23d6a55
 
 
+## [0.31.0](https://github.com/cresset-tools/magequery/compare/magequery-v0.30.2...magequery-v0.31.0) (2026-12-02)
+
+
+### Features
+
+* **magecommand:** db status for integration-test installs ([c02e15d](https://github.com/cresset-tools/magequery/commit/c02e15d4717aa04b3d22fa82888c4c586fc32a7b))
+* **magecommand:** dev upgrade --timings ([#264](https://github.com/cresset-tools/magequery/issues/264)) ([6931361](https://github.com/cresset-tools/magequery/commit/693136166825a11f992c3493ca4edaa3f56c30c6))
+* **magequery:** deprecate db status in favour of magecommand db status ([292ba89](https://github.com/cresset-tools/magequery/commit/292ba890923f9604b5d0c54cdd5599a84f5b9c01))
+
 ## [0.30.2](https://github.com/cresset-tools/magequery/compare/magequery-v0.30.1...magequery-v0.30.2) (2026-11-30)
 
 
