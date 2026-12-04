@@ -1384,6 +1384,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "clap",
+ "fancy-regex",
  "libc",
  "lightningcss",
  "magecommand-engine",
