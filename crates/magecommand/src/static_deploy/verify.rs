@@ -106,6 +106,12 @@ pub struct BucketReport {
     /// `byte_exact_css`: the modules and their sources are identical, so there is no
     /// stricter reading under which these are a defect.
     pub resplit: Vec<String>,
+    /// Minified files (`.min.js`, `.min.css`, a minified package's bundles)
+    /// whose bytes differ only because the minifiers do: re-minifying both
+    /// sides with ours gives the same js, or css the semantic differ finds
+    /// nothing in — see [`minified_equivalent`]. Clean: byte parity with
+    /// JShrink/cssmin is a non-goal ([`super::minify`]).
+    pub minified: Vec<String>,
     /// `sri-hashes.json` files both sides have, whose content is not compared
     /// — see the module docs. A missing or extra one is still reported.
     pub sri_unchecked: Vec<String>,
@@ -120,6 +126,7 @@ impl BucketReport {
             + self.changed.len()
             + self.equivalent.len()
             + self.resplit.len()
+            + self.minified.len()
             + self.sri_unchecked.len()
             + self.missing.len()
     }
@@ -154,6 +161,7 @@ impl VerifyReport {
             t.changed.extend(b.changed.iter().cloned());
             t.equivalent.extend(b.equivalent.iter().cloned());
             t.resplit.extend(b.resplit.iter().cloned());
+            t.minified.extend(b.minified.iter().cloned());
             t.sri_unchecked.extend(b.sri_unchecked.iter().cloned());
             t.identical += b.identical;
         }
@@ -227,6 +235,95 @@ fn css_equivalent(rel: &str, a: &Path, b: &Path) -> bool {
         return false;
     };
     super::cssdiff::diff(&x, &y).is_clean()
+}
+
+/// Does a changed minified file differ only by minifier? Both sides are
+/// re-minified with ours: JS must then match byte for byte (oxc's output is a
+/// function of the AST, and JShrink only strips whitespace and comments), CSS
+/// must leave the semantic differ nothing to report (lightningcss reprints
+/// both sides in one canonical spelling, which absorbs cssmin's rewrites).
+fn minified_equivalent(rel: &str, a: &Path, b: &Path) -> bool {
+    if !super::minification::Minification::is_minified_filename(rel) {
+        return false;
+    }
+    let (Ok(x), Ok(y)) = (std::fs::read(a), std::fs::read(b)) else {
+        return false;
+    };
+    let (Ok(x), Ok(y)) = (String::from_utf8(x), String::from_utf8(y)) else {
+        return false;
+    };
+    if rel.ends_with(".js") {
+        js_equivalent(&x, &y, rel)
+    } else if rel.ends_with(".css") {
+        match (super::minify::minify_css(&x), super::minify::minify_css(&y)) {
+            (Ok(p), Ok(q)) => super::cssdiff::diff(&p.css, &q.css)
+                .findings
+                .iter()
+                .all(cssmin_respelling),
+            _ => false,
+        }
+    } else {
+        false
+    }
+}
+
+/// A declaration cssmin respells in a way lightningcss cannot absorb: it drops
+/// the spaces around `=` in a legacy IE value (`alpha(opacity = 60)` →
+/// `alpha(opacity=60)`), and writes a whole-value `0%` as `0`. Neither carries
+/// meaning in the declarations it does this to, so the values are compared
+/// without them; anything else is a real finding.
+fn cssmin_respelling(finding: &super::cssdiff::Finding) -> bool {
+    let super::cssdiff::Finding::DeclChanged { expected, actual, .. } = finding else {
+        return false;
+    };
+    let squeeze = |v: &str| {
+        let mut out = String::with_capacity(v.len());
+        for part in v.split('=') {
+            if !out.is_empty() {
+                out.truncate(out.trim_end().len());
+                out.push('=');
+                out.push_str(part.trim_start());
+            } else {
+                out.push_str(part);
+            }
+        }
+        out
+    };
+    // cssmin also writes a zero percentage as a bare `0` (`margin-left: 0%`).
+    let zero = |v: &str| if v == "0%" { "0".to_string() } else { v.to_string() };
+    squeeze(&zero(expected)) == squeeze(&zero(actual))
+}
+
+/// Two scripts minify to the same bytes.
+fn js_equivalent(x: &str, y: &str, name: &str) -> bool {
+    x == y
+        || matches!(
+            (super::minify::minify_js_canonical(x, name), super::minify::minify_js_canonical(y, name)),
+            (Ok(p), Ok(q)) if p == q
+        )
+}
+
+/// Whether a MINIFIED package's bundles hold the same modules with equivalent
+/// sources. Their split points follow the minified sizes, which differ between
+/// minifiers, so which bundle a module lands in is not compared — only the
+/// union, as [`bundle_scope_equivalent`] does for the cache-scope case.
+fn minified_bundles_equivalent(reference: &Path, output: &Path, package: &str) -> bool {
+    let want = bundle_modules(&reference.join(package).join("js/bundle"));
+    let got = bundle_modules(&output.join(package).join("js/bundle"));
+    if want.is_empty() || want.len() != got.len() {
+        return false;
+    }
+    let decode = |raw: &str| serde_json::from_str::<String>(&format!("\"{raw}\"")).ok();
+    want.iter().all(|(name, source)| {
+        let Some(ours) = got.get(name) else { return false };
+        if ours == source {
+            return true;
+        }
+        match (decode(source), decode(ours)) {
+            (Some(x), Some(y)) if name.ends_with(".js") => js_equivalent(&x, &y, name),
+            _ => false,
+        }
+    })
 }
 
 /// Compare our deployed tree against a real-deploy reference.
@@ -380,6 +477,8 @@ pub fn verify(
                     b_entry.identical += 1;
                 } else if css_equivalent(rel, a, b) {
                     b_entry.equivalent.push(rel.clone());
+                } else if !is_bundle_file(rel) && minified_equivalent(rel, a, b) {
+                    b_entry.minified.push(rel.clone());
                 } else {
                     b_entry.changed.push(rel.clone());
                 }
@@ -406,16 +505,34 @@ pub fn verify(
             .chain(entry.extra.iter())
             .chain(entry.missing.iter())
             .any(|r| is_bundle_file(r));
-        if !touches_bundles || !bundle_scope_equivalent(reference, output, package) {
+        if !touches_bundles {
+            continue;
+        }
+        // A minified package's bundles are `bundle<N>.min.js`; theirs and ours
+        // split differently by construction.
+        let minified = entry
+            .changed
+            .iter()
+            .chain(entry.extra.iter())
+            .chain(entry.missing.iter())
+            .filter(|r| is_bundle_file(r))
+            .all(|r| super::minification::Minification::is_minified_filename(r));
+        let into_minified = minified && minified_bundles_equivalent(reference, output, package);
+        if !into_minified && !bundle_scope_equivalent(reference, output, package) {
             continue;
         }
         for list in [&mut entry.changed, &mut entry.extra, &mut entry.missing] {
             let (bundles, rest): (Vec<String>, Vec<String>) =
                 list.drain(..).partition(|r| is_bundle_file(r));
-            entry.resplit.extend(bundles);
+            if into_minified {
+                entry.minified.extend(bundles);
+            } else {
+                entry.resplit.extend(bundles);
+            }
             *list = rest;
         }
         entry.resplit.sort();
+        entry.minified.sort();
     }
 
     Ok(VerifyReport {
