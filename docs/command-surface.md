@@ -86,6 +86,11 @@ di compile [--dry-run] [--force] [--incremental] [--fail-on <KIND>,…] [--fused
     type) is not a class. Nothing else is refused: a preference FOR a missing class,
     a `<type>` or virtual type of one, a preference to such a virtual type and an
     object argument of one all compile under Magento too, and fail at runtime if at all.
+    It refuses the same way module code that extends the compile itself: a
+    plugin on (or a preference for) a class under Magento\Setup\Module\Di\ or
+    DiCompileCommand, which can generate classes no scanner finds (Amasty Export
+    Core's GenerateFactories does, magequery#268). That is unsupported and not
+    recommended; a store that keeps such a module compiles with setup:di:compile.
     --fail-on fails (exit 1, the tree still written) on a result Magento accepts but
     that breaks the store at runtime, for a CI gate. `lost-arguments`: types whose
     di.xml arguments the compiled config leaves out (named on stderr either way). An
