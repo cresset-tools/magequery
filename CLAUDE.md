@@ -405,22 +405,13 @@ last-wins is deterministic.
   plugin in both `app/etc/di.xml` and a module's `etc/di.xml`, and there is no second
   `app/etc/*di.xml` — so the whole-tree oracle comparison stayed clean while both were
   wrong, which is why the targeted probes were needed:
-  - **Scope ORDER is the reverse.** The runtime `PluginList::_loadScopedData()` moves the
-    scope it loads to the END of `scopePriorityScheme`, and so does Mage-OS 3.0+'s
-    `PluginListGenerator::write()`, called with `primary`, not `global` — so the reads are
-    global-then-primary and `app/etc/di.xml` WINS the pair, where for the ObjectManager
-    config a module overrides it. magecommand compiles that order on every platform.
-    Magento Open Source's `write()` only appends, so its `setup:di:compile` reads
-    primary-then-global (verified on 2.4.9) — into files its runtime never loads
-    (magento/magento2#40407), which rebuilds them global-then-primary. That order exists
-    only for `di verify`: `PluginScopeOrder` (in `model/wiring.rs`) names the two,
-    `Magento::installed_plugin_scope_order` reads the installed generator,
-    `OpenOptions::plugin_scope_order` (default `ModulesFirst`) switches the merge, and
-    `pluginlist::ScopeOrderPluginLists` re-derives the lists in both orders for the
-    `PluginListPrimaryFirst` classification. `plugin_read_rank` is the single definition
-    of the rank, shared by the merge and by the emitter's field/key ordering — the two
-    disagreeing was the bug. Pinned by `magecommand-engine/tests/plugin_scope_reads.rs`.
-    (This is also the real mechanism behind #120: `$scope === 'global'` never fires, so
+  - **Scope ORDER is the reverse.** `PluginListGenerator::write()` moves the scope being
+    compiled to the END of `scopePriorityScheme`, and it is called with `primary`, not
+    `global` — so the reads are global-then-primary and `app/etc/di.xml` WINS the pair,
+    where for the ObjectManager config a module overrides it. `plugin_read_rank` (in
+    `model/wiring.rs`) is the single definition of that order, shared by the merge and by
+    the emitter's field/key ordering — the two disagreeing was the bug. (This is also the
+    real mechanism behind #120: `$scope === 'global'` never fires, so
     `globalScopePluginData` stays unset and only the FIRST area keeps its baseline.)
   - **Scope FILES are a narrower glob.** `PluginListGenerator`'s reader is
     `ObjectManager\Config\Reader\Dom`, whose `App\Config\FileResolver` primary case is

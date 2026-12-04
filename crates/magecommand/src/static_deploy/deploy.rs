@@ -135,6 +135,9 @@ pub struct DeployRequest {
     /// Materialize pure-copy files as relative symlinks to source instead of
     /// byte copies (see [`Symlink`]). Default [`Symlink::None`].
     pub symlink: Symlink,
+    /// Whether js/css deploy minified: from the store's config by default
+    /// (see [`super::minification`]).
+    pub minify: super::minification::MinifyRequest,
 }
 
 /// The result of [`deploy_to_disk`] — everything the CLI renders, so an
@@ -206,7 +209,10 @@ pub fn deploy_to_disk(root: &Path, req: &DeployRequest) -> anyhow::Result<Deploy
         })
         .collect();
 
-    let inputs = DeployInputs::prepare(&magento).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let inputs = DeployInputs::prepare(&magento, req.minify).map_err(|e| anyhow::anyhow!("{e}"))?;
+    for w in inputs.minification.warnings() {
+        eprintln!("{} {w}", crate::style::stderr::warning("warning:"));
+    }
     let Plan { groups, skipped } = plan(&inputs, &req.locales, &theme_specs, &req.areas, req.no_parent)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     if groups.is_empty() {
@@ -259,6 +265,8 @@ pub fn deploy_to_disk(root: &Path, req: &DeployRequest) -> anyhow::Result<Deploy
         less_cache: files::LessCache::default(),
         source_cache: files::SourceCache::default(),
         dir_links: files::DirLinks::default(),
+        minify: req.minify,
+        minify_cache: Default::default(),
     };
 
     // deployed_version.txt — ONE file at the static root, written first (only
@@ -344,8 +352,12 @@ pub struct TupleStat {
     pub less_compiled: usize,
     pub requirejs: usize,
     pub bundles: usize,
+    /// Files minified for a minified-mode deploy.
+    pub minified: usize,
     /// Compiler warnings `(logical path, message)`.
     pub warnings: Vec<(String, String)>,
+    /// `(deployed path, why)` of minified-mode files shipped unminified.
+    pub minify_fallbacks: Vec<(String, String)>,
 }
 
 /// A deploy planning/execution error.
@@ -721,6 +733,7 @@ fn write_and_post_process(
                 &g.area,
                 &pkg.theme_path,
                 &g.locale,
+                &inputs.minification,
             )
             .into_iter()
             .collect();
@@ -737,6 +750,7 @@ fn write_and_post_process(
             &g.area,
             &pkg.theme_path,
             &g.locale,
+            &inputs.minification,
         )
         .map_err(|e| err(format!("css url post-process: {e}")))?;
     }
@@ -760,7 +774,9 @@ fn write_and_post_process(
         less_compiled: pkg.count(K::LessCompiled),
         requirejs: pkg.count(K::RequireJs),
         bundles: pkg.count(K::Bundle),
+        minified: pkg.count(K::Minified),
         warnings: pkg.warnings.clone(),
+        minify_fallbacks: pkg.minify_fallbacks.clone(),
     })
 }
 
@@ -1171,6 +1187,7 @@ mod tests {
             scan_modules: Vec::new(),
             language_packs: Vec::new(),
             min_resolver: String::new(),
+            minification: Default::default(),
             sri: files::SriLayout::PerPackage,
         }
     }
@@ -1216,6 +1233,7 @@ mod tests {
             scan_modules: Vec::new(),
             language_packs: Vec::new(),
             min_resolver: String::new(),
+            minification: Default::default(),
             sri: files::SriLayout::PerPackage,
         };
         let p = plan(&inp, &["en_US".into()], &[], &[], false).unwrap();
@@ -1356,6 +1374,7 @@ mod tests {
             files,
             warnings: Vec::new(),
             sri: files::PackageSri::default(),
+            minify_fallbacks: Vec::new(),
         }
     }
 

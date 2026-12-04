@@ -31,6 +31,9 @@ pub struct ConfigSet {
     /// `store code` -> parent `website code`, from `config.php`'s `scopes` node. Drives the
     /// store → website → default fallback chain.
     store_parent: HashMap<String, String>,
+    /// The default store view's code, from `config.php`'s `scopes` node (the default
+    /// website's default group's default store). `None` when the scopes are not dumped.
+    default_store: Option<String>,
 }
 
 /// One recognized system-config source layer. The order in which these are applied is
@@ -85,7 +88,7 @@ impl ConfigSet {
         // `CONFIG__*` env vars always win (they override the deployment config).
         apply_env_vars(&mut map);
 
-        Self { map, store_parent: scope_parents(config_php) }
+        Self { map, store_parent: scope_parents(config_php), default_store: default_store_code(config_php) }
     }
 
     /// Scope fallback chain (most specific first), mirroring Magento's scope resolution: a
@@ -126,6 +129,13 @@ impl ConfigSet {
         paths.into_iter().filter_map(|p| self.get(scope, p).cloned()).collect()
     }
 
+    /// The default store view's code — the store a CLI process such as
+    /// `setup:static-content:deploy` runs as, so what a `store`-scope read with no explicit
+    /// store resolves against. `None` when `config.php` carries no `scopes` node.
+    pub fn default_store(&self) -> Option<&str> {
+        self.default_store.as_deref()
+    }
+
     /// Every scope that sets `path` explicitly (across all sources), sorted by scope.
     pub fn scopes_for(&self, path: &str) -> Vec<ConfigValue> {
         let mut v: Vec<ConfigValue> =
@@ -162,6 +172,34 @@ fn scope_parents(config_php: &PhpValue) -> HashMap<String, String> {
         }
     }
     store_parent
+}
+
+/// The default store view's code from `config.php`'s `scopes` node: the website flagged
+/// `is_default`, its `default_group_id` group, that group's `default_store_id` store — the
+/// chain `StoreManager::getDefaultStoreView` follows. Ids compare as strings (`config.php`
+/// writes them quoted).
+fn default_store_code(config_php: &PhpValue) -> Option<String> {
+    let scopes = config_php.get("scopes")?;
+    let entries = |key: &str| -> Vec<(String, &PhpValue)> {
+        scopes
+            .get(key)
+            .and_then(PhpValue::as_array)
+            .map(|a| a.iter().map(|(k, v)| (k.scalar_string().unwrap_or_default(), v)).collect())
+            .unwrap_or_default()
+    };
+    let field = |v: &PhpValue, name: &str| v.get(name).and_then(PhpValue::scalar_string);
+    let group_id = entries("websites")
+        .into_iter()
+        .find(|(_, w)| field(w, "is_default").as_deref() == Some("1"))
+        .and_then(|(_, w)| field(w, "default_group_id"))?;
+    let store_id = entries("groups")
+        .into_iter()
+        .find(|(_, g)| field(g, "group_id").as_deref() == Some(group_id.as_str()))
+        .and_then(|(_, g)| field(g, "default_store_id"))?;
+    entries("stores")
+        .into_iter()
+        .find(|(_, st)| field(st, "store_id").as_deref() == Some(store_id.as_str()))
+        .map(|(code, st)| field(st, "code").unwrap_or(code))
 }
 
 /// Apply module `config.xml` `<default>` values (parsed in parallel, applied in load order).

@@ -105,7 +105,12 @@ Writes the `pub/static` packages, or `--out <DIR>`.
   fan-out; `--symlink file` symlinks byte-identical assets to their source instead
   of copying; `--symlink dir` (experimental) writes each repeated directory once
   and links the identical ones to it inside `pub/static` (the web server must
-  follow symlinks).
+  follow symlinks). Minified deploys follow the store's
+  `dev/{js,css}/minify_files` (static config, never the DB; off in developer
+  mode): `x.js` → `x.min.js`, `bundle0.min.js`, `requirejs-config.min.js`.
+  `--minify js,css` forces it for flags set only in the admin, `--minify off`
+  disables it. Files the minifier can't handle safely ship unminified with a
+  warning.
 - One theme's package → `static files --theme Vendor/Name [--area] [--locale]`.
 - One artifact only → `static less`, `static requirejs`, `static bundle`.
 - Minify one file → `static minify`. Semantic equivalence via lightningcss and
@@ -113,7 +118,8 @@ Writes the `pub/static` packages, or `--out <DIR>`.
 - Compare against a real deploy → deploy with `--out <DIR>`, then `static verify
   --reference <real pub/static> --output <DIR>` (`--fail-on-diff` for CI; by
   default only the packages the output contains are checked, `--all` requires full
-  coverage). `static cssdiff <expected> <actual>` diffs one css file, ignoring
+  coverage). Minified files are compared semantically (`minified` bucket, clean):
+  our minifier is not Magento's. `static cssdiff <expected> <actual>` diffs one css file, ignoring
   non-semantic formatting.
 
 ## Upgrade gates — `db`, `config`, `theme`, `queue status`

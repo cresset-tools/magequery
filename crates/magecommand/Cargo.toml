@@ -51,6 +51,11 @@ oxc_ast_visit = "=0.140.0"
 # (oxc_minifier doesn't re-export them); already in oxc_minifier's own tree.
 oxc_compat = "=0.140.0"
 
+# `static deploy` minified mode — `dev/<type>/minify_exclude` values are PCRE
+# patterns PHP `preg_match`es; fancy-regex covers the lookarounds the plain
+# `regex` crate rejects. Same version magecommand-less already uses.
+fancy-regex = "0.14"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
