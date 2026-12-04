@@ -71,8 +71,10 @@ pub struct CompileOutputs {
     /// `AreaFile::lost_arguments`.
     /// Each entry is `(type, why its key went)`.
     pub lost_arguments: Vec<(String, String)>,
-    /// What `setup:di:compile` would refuse to compile. Non-empty means the
-    /// real compile stops, so `files` is not a tree Magento would write.
+    /// What `setup:di:compile` would refuse to compile, and module code that
+    /// would run inside it, which this compile does not support
+    /// ([`crate::compilehooks`]).
+    /// Non-empty means `files` is not the tree Magento would write.
     pub rejections: Vec<crate::rejects::Rejection>,
 }
 
@@ -351,7 +353,8 @@ pub fn compute_outputs_with(
         unresolved.into_iter().filter(|name| !defs.contains(name)).collect();
 
     let lost_arguments = lost_arguments.into_iter().collect();
-    let rejections = crate::rejects::check(magento, defs, root);
+    let mut rejections = crate::rejects::check(magento, defs, root);
+    rejections.extend(crate::compilehooks::check(magento, root));
     ilap!(_it, "rejections");
     CompileOutputs { files, findings, unresolved, lost_arguments, rejections }
 }

@@ -20,6 +20,10 @@
 //!
 //! When this cannot tell whether a class exists, it counts it as existing: a
 //! refusal Magento would not make breaks a build that works.
+//!
+//! One kind is not Magento's: [`RejectionKind::CompilePlugin`], module code
+//! that runs inside the compile, which [`crate::compilehooks`] reports here so
+//! every caller that stops on a rejection stops on it too.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -54,6 +58,10 @@ pub enum RejectionKind {
     /// `<plugin type>` that is not a class; `via` is the virtual type the
     /// plugin names, when it names one.
     PluginClassMissing { class: String, plugin: String, target: String, via: Option<String> },
+    /// NOT a refusal of Magento's: a plugin (`plugin` is its name) or
+    /// preference (`plugin` is `None`) on a class of `setup:di:compile`
+    /// itself, which this compile does not support ([`crate::compilehooks`]).
+    CompilePlugin { class: String, plugin: Option<String>, target: String },
 }
 
 impl Rejection {
@@ -78,7 +86,14 @@ impl RejectionKind {
             RejectionKind::PreferenceMissing { .. } => "preference-missing",
             RejectionKind::PreferenceNotCompiled { .. } => "preference-not-compiled",
             RejectionKind::PluginClassMissing { .. } => "plugin-class-missing",
+            RejectionKind::CompilePlugin { .. } => "compile-plugin",
         }
+    }
+
+    /// Whether `setup:di:compile` refuses this too; false for what only this
+    /// compile cannot do.
+    pub fn refused_by_magento(&self) -> bool {
+        !matches!(self, RejectionKind::CompilePlugin { .. })
     }
 }
 
@@ -116,6 +131,18 @@ impl fmt::Display for RejectionKind {
                     write!(f, ", through virtual type {via}")?;
                 }
                 write!(f, ")")?;
+            }
+            RejectionKind::CompilePlugin { class, plugin, target } => {
+                match plugin {
+                    Some(name) => write!(f, "plugin {class} (\"{name}\") on {target}")?,
+                    None => write!(f, "preference {class} for {target}")?,
+                }
+                write!(
+                    f,
+                    " extends setup:di:compile, which is unsupported and not recommended: \
+                     magecommand runs no module code during the compile, so whatever it \
+                     generates would be missing"
+                )?;
             }
         }
         Ok(())
@@ -299,7 +326,7 @@ pub fn check(magento: &Magento, defs: &Definitions, root: &Path) -> Vec<Rejectio
         .collect()
 }
 
-fn relative(file: &Path, root: &Path) -> String {
+pub(crate) fn relative(file: &Path, root: &Path) -> String {
     file.strip_prefix(root).unwrap_or(file).to_string_lossy().replace('\\', "/")
 }
 
