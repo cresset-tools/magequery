@@ -612,6 +612,15 @@ impl Magento {
         doctor::run(self, source)
     }
 
+    /// The deploy mode from `env.php` `MAGE_MODE` (`developer`, `production`, …), read
+    /// statically — no database, unlike [`info`](Self::info). `None` when `env.php` is
+    /// absent or sets no mode, which Magento treats as `default` mode.
+    pub fn deploy_mode(&self) -> Option<String> {
+        deploy::read_env(&self.index.config_dir, &self.index.vfs)
+            .ok()
+            .and_then(|e| e.get("MAGE_MODE").and_then(|v| v.as_str()).map(str::to_string))
+    }
+
     /// The everyday facts, on one screen: version/distribution, deploy mode, maintenance
     /// state, base URLs, admin URL, module counts. Always *tries* the database for the
     /// config values (base URLs usually live only in `core_config_data`) and degrades to

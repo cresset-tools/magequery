@@ -373,6 +373,14 @@ enum StaticCommand {
         /// masquerade as a run that never happened.
         #[arg(long, value_name = "VERSION")]
         deployed_version: Option<String>,
+        /// Deploy js/css minified (`x.js` → `x.min.js`). `auto` follows the
+        /// store: `dev/js/minify_files` / `dev/css/minify_files` from
+        /// config.xml, config.php, env.php and `CONFIG__*` (never the
+        /// database), off in developer mode. `off` never minifies; `js`,
+        /// `css` or `js,css` minifies those types regardless — use it when
+        /// the flags are set only in the admin.
+        #[arg(long, value_name = "auto|off|js,css", default_value = "auto")]
+        minify: static_deploy::minification::MinifyRequest,
         /// Compile LESS uncompressed (developer-mode output) instead of the
         /// default/production-mode compressed css.
         #[arg(long)]
@@ -448,6 +456,14 @@ enum StaticCommand {
         /// (Hyvä doesn't use RequireJS bundles).
         #[arg(long)]
         no_js_bundle: bool,
+        /// Deploy js/css minified (`x.js` → `x.min.js`). `auto` follows the
+        /// store: `dev/js/minify_files` / `dev/css/minify_files` from
+        /// config.xml, config.php, env.php and `CONFIG__*` (never the
+        /// database), off in developer mode. `off` never minifies; `js`,
+        /// `css` or `js,css` minifies those types regardless — use it when
+        /// the flags are set only in the admin.
+        #[arg(long, value_name = "auto|off|js,css", default_value = "auto")]
+        minify: static_deploy::minification::MinifyRequest,
         /// Accepted for parity with Magento's `--no-html-minify`; a no-op here
         /// (magecommand byte-copies `.html` and never minifies it).
         #[arg(long)]
@@ -911,6 +927,7 @@ pub fn cli_main() -> anyhow::Result<ExitCode> {
                 ref order,
                 ref probe_dir,
                 ref deployed_version,
+                minify,
                 no_compress,
             } => static_files(
                 cli.root,
@@ -921,6 +938,7 @@ pub fn cli_main() -> anyhow::Result<ExitCode> {
                 order,
                 probe_dir.as_deref(),
                 deployed_version.as_deref(),
+                minify,
                 no_compress,
                 cli.json,
             ),
@@ -937,6 +955,7 @@ pub fn cli_main() -> anyhow::Result<ExitCode> {
                 no_compress,
                 no_less,
                 no_js_bundle,
+                minify,
                 no_html_minify,
                 symlink,
                 verbose,
@@ -954,6 +973,7 @@ pub fn cli_main() -> anyhow::Result<ExitCode> {
                 no_compress,
                 no_less,
                 no_js_bundle,
+                minify,
                 no_html_minify,
                 symlink,
                 verbose,
@@ -1015,6 +1035,7 @@ fn static_verify(
                     "changed": r.changed,
                     "equivalent": r.equivalent,
                     "resplit": r.resplit,
+                    "minified": r.minified,
                     "sri_unchecked": r.sri_unchecked,
                     "missing": r.missing,
                     "extra": r.extra,
@@ -1034,6 +1055,7 @@ fn static_verify(
                 "changed": totals.changed.len(),
                 "equivalent": totals.equivalent.len(),
                 "resplit": totals.resplit.len(),
+                "minified": totals.minified.len(),
                 "sri_unchecked": totals.sri_unchecked.len(),
                 "missing": totals.missing.len(),
                 "extra": totals.extra.len(),
@@ -1046,7 +1068,7 @@ fn static_verify(
             // Only name a bucket that has something to say; a clean run then
             // prints just the totals line.
             if r.changed.is_empty() && r.missing.is_empty() && r.extra.is_empty()
-                && r.equivalent.is_empty() && r.resplit.is_empty()
+                && r.equivalent.is_empty() && r.resplit.is_empty() && r.minified.is_empty()
             {
                 continue;
             }
@@ -1068,6 +1090,7 @@ fn static_verify(
             show(style::added("extra (ours only)"), &r.extra);
             // Never hidden, but marked as not-a-defect outside --byte-exact-css.
             show(style::dim("bundle re-split (.min-sibling cache scope)"), &r.resplit);
+            show(style::dim("minified (equivalent, different minifier)"), &r.minified);
             show(
                 if byte_exact_css {
                     style::changed("equivalent (counted: --byte-exact-css)")
@@ -1092,6 +1115,9 @@ fn static_verify(
         );
         if !totals.equivalent.is_empty() {
             line.push_str(&format!(" · equivalent {}", totals.equivalent.len()));
+        }
+        if !totals.minified.is_empty() {
+            line.push_str(&format!(" · minified {}", totals.minified.len()));
         }
         if !totals.sri_unchecked.is_empty() {
             line.push_str(&format!(" · sri-hashes.json not compared {}", totals.sri_unchecked.len()));
@@ -1659,6 +1685,7 @@ fn static_files(
     order: &str,
     probe_dir: Option<&Path>,
     deployed_version: Option<&str>,
+    minify: static_deploy::minification::MinifyRequest,
     no_compress: bool,
     json: bool,
 ) -> anyhow::Result<ExitCode> {
@@ -1702,6 +1729,8 @@ fn static_files(
         less_cache: sdf::LessCache::default(),
         source_cache: sdf::SourceCache::default(),
         dir_links: sdf::DirLinks::default(),
+        minify,
+        minify_cache: Default::default(),
     };
     let sri = sdf::sri_layout(&magento);
     let packages = match sdf::build_from_magento(&magento, area, themes, locale, &opts) {
@@ -1838,6 +1867,7 @@ fn static_deploy(
     no_compress: bool,
     no_less: bool,
     no_js_bundle: bool,
+    minify: static_deploy::minification::MinifyRequest,
     no_html_minify: bool,
     symlink: Option<SymlinkMode>,
     verbose: bool,
@@ -1868,6 +1898,7 @@ fn static_deploy(
         no_less,
         no_js_bundle,
         no_html_minify,
+        minify,
         symlink: match symlink {
             Some(SymlinkMode::File) => sdf::Symlink::ToSource,
             Some(SymlinkMode::Dir) => sdf::Symlink::IdenticalDirs,
@@ -1957,6 +1988,11 @@ fn static_deploy(
                 "less_compiled": s.less_compiled,
                 "requirejs": s.requirejs,
                 "bundles": s.bundles,
+                "minified": s.minified,
+                "unminified": s.minify_fallbacks.iter().map(|(path, why)| serde_json::json!({
+                    "path": path,
+                    "reason": why,
+                })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&doc)?);
@@ -1980,9 +2016,30 @@ fn static_deploy(
                 );
             }
         }
+        // A file the minifier could not process safely ships unminified under
+        // its `.min` name. Magento would have failed it instead, so say so —
+        // the count always, the files under `--verbose`.
+        if !s.minify_fallbacks.is_empty() {
+            eprintln!(
+                "{} {}/{} [{}]: {} file(s) deployed unminified — the minifier could not \
+                 process them without dropping content{}",
+                style::stderr::warning("warning:"),
+                s.area,
+                s.theme,
+                s.locale,
+                s.minify_fallbacks.len(),
+                if verbose { ":" } else { " (--verbose lists them)" },
+            );
+            if verbose {
+                for (path, why) in &s.minify_fallbacks {
+                    eprintln!("    {path}: {why}");
+                }
+            }
+        }
+        let minified = if s.minified > 0 { format!(", {} minified", s.minified) } else { String::new() };
         println!(
             "{}/{} [{}]: {} file(s) ({} copied, {} css-processed, {} less-compiled, \
-             {} requirejs, {} bundle(s), js-translation + sri-hashes) {:.1} MB -> {}",
+             {} requirejs, {} bundle(s){minified}, js-translation + sri-hashes) {:.1} MB -> {}",
             style::area(&s.area),
             style::name(&s.theme),
             s.locale,

@@ -192,6 +192,7 @@ pub fn minify_css(source: &str) -> Result<MinifiedCss, MinifyError> {
         ..ParserOptions::default()
     };
     let sheet = StyleSheet::parse(source, options).map_err(|e| err(e.to_string()))?;
+    let import_url_form = import_url_forms(source, &sheet);
     let mut css = minify_print(&sheet)?;
 
     // Iterate to the printer's fixpoint: lightningcss's minify-mode value
@@ -217,11 +218,89 @@ pub fn minify_css(source: &str) -> Result<MinifiedCss, MinifyError> {
         css = next;
     }
 
+    let css = restore_import_urls(css, &import_url_form);
+
     let warnings = warnings
         .read()
         .map(|w| w.iter().map(|e| e.to_string()).collect())
         .unwrap_or_default();
     Ok(MinifiedCss { css, warnings })
+}
+
+/// For each top-level `@import` of `sheet`, in order: was it written
+/// `@import url(…)` in `source`? lightningcss keeps only the url string and
+/// always prints the string form, but the form matters downstream: Magento's
+/// deploy-time css url pass (`CssUrls`, [`super::cssurls`]) only sees
+/// `url(…)`, and cssmin keeps that form — so a minified deploy rewrites
+/// `@import url("{{base_url_path}}…/email-fonts.css")` to `.min.css`, and
+/// ours must still offer it the same text.
+fn import_url_forms(source: &str, sheet: &StyleSheet) -> Vec<bool> {
+    use lightningcss::rules::CssRule;
+    let lines: Vec<&str> = source.split('\n').collect();
+    sheet
+        .rules
+        .0
+        .iter()
+        .filter_map(|rule| match rule {
+            CssRule::Import(import) => Some(import.loc),
+            _ => None,
+        })
+        .map(|loc| {
+            let Some(line) = lines.get(loc.line as usize) else { return false };
+            // `column` is 1-based, in UTF-16 code units.
+            let mut units = 1u32;
+            let mut offset = line.len();
+            for (i, c) in line.char_indices() {
+                if units >= loc.column {
+                    offset = i;
+                    break;
+                }
+                units += c.len_utf16() as u32;
+            }
+            let rest = &line[offset..];
+            let rest = rest.strip_prefix("@import").unwrap_or(rest).trim_start();
+            rest.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("url("))
+        })
+        .collect()
+}
+
+/// Re-wrap the string of each printed `@import` that [`import_url_forms`]
+/// marks as `url(…)` in the source. Imports print first and in order, so the
+/// n-th `@import "…"` of the output is the n-th import rule.
+fn restore_import_urls(css: String, url_form: &[bool]) -> String {
+    if !url_form.iter().any(|u| *u) {
+        return css;
+    }
+    let mut out = String::with_capacity(css.len() + 8 * url_form.len());
+    let mut rest = css.as_str();
+    for &wrap in url_form {
+        let Some(at) = rest.find("@import") else { break };
+        let after = at + "@import".len();
+        let quote_at = after + rest[after..].len() - rest[after..].trim_start().len();
+        let Some(quote) = rest[quote_at..].chars().next().filter(|c| *c == '"' || *c == '\'') else {
+            out.push_str(&rest[..after]);
+            rest = &rest[after..];
+            continue;
+        };
+        // The closing quote, past backslash escapes.
+        let bytes = rest.as_bytes();
+        let mut i = quote_at + 1;
+        while i < bytes.len() && bytes[i] != quote as u8 {
+            i += if bytes[i] == b'\\' { 2 } else { 1 };
+        }
+        let end = (i + 1).min(rest.len());
+        if wrap {
+            out.push_str(&rest[..quote_at]);
+            out.push_str("url(");
+            out.push_str(&rest[quote_at..end]);
+            out.push(')');
+        } else {
+            out.push_str(&rest[..end]);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Minify JavaScript to its `.min.js` form: oxc parse → compress + mangle →
@@ -230,6 +309,18 @@ pub fn minify_css(source: &str) -> Result<MinifiedCss, MinifyError> {
 /// output floor, script-mode top levels untouched, `require`/`exports`/
 /// `module` reserved, legal comments kept.
 pub fn minify_js(source: &str, filename: &str) -> Result<String, MinifyError> {
+    minify_js_with(source, filename, LegalComment::Inline)
+}
+
+/// [`minify_js`] with EVERY comment dropped, legal ones included — a
+/// comparison form, not a deployable one. Two minifiers' outputs of one
+/// source agree here even when one kept an `@license` block the other
+/// stripped (JShrink keeps only `/*!`), which is what `static verify` needs.
+pub fn minify_js_canonical(source: &str, filename: &str) -> Result<String, MinifyError> {
+    minify_js_with(source, filename, LegalComment::None)
+}
+
+fn minify_js_with(source: &str, filename: &str, legal: LegalComment) -> Result<String, MinifyError> {
     let err = |message: String| MinifyError {
         file: Some(filename.to_string()),
         message,
@@ -282,7 +373,7 @@ pub fn minify_js(source: &str, filename: &str) -> Result<String, MinifyError> {
                 normal: false,
                 jsdoc: false,
                 annotation: false,
-                legal: LegalComment::Inline,
+                legal,
             },
             ..CodegenOptions::default()
         })
@@ -493,6 +584,20 @@ pub fn min_path(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+
+    /// `@import url(…)` survives minification in that form (Magento's css url
+    /// pass only sees `url(…)`); a string-form import stays a string.
+    #[test]
+    fn import_keeps_its_url_form() {
+        let out = minify_css("@import url(\"{{base_url_path}}a/{{locale}}/css/f.css\");\n@import 'b.css';\n.a { color: red }\n")
+            .unwrap()
+            .css;
+        assert!(out.starts_with("@import url(\"{{base_url_path}}a/{{locale}}/css/f.css\");"), "{out}");
+        assert!(out.contains("@import \"b.css\";"), "{out}");
+        // and it is its own fixpoint
+        assert_eq!(minify_css(&out).unwrap().css, out);
+    }
+
     use super::*;
 
     // -- min_path ----------------------------------------------------------

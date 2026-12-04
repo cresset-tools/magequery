@@ -220,13 +220,14 @@ static bundle --theme <VENDOR/NAME>... [--locale <L>] [--out <DIR>]
     existing bundle dirs are cleared first (the deploy's clear()). --json
     prints per-theme bundle stats (pool, entries, bytes) instead of the
     human summary.
-    Not modeled (documented limits): minified-mode bundling (dev/js/minify
-    .min naming), the compact-strategy result_map.json input branch, and
-    non-frontend areas.
+    Not modeled (documented limits): minified-mode bundling (only `static
+    files`/`static deploy` build minified bundles — they need the minified
+    package to bundle from), the compact-strategy result_map.json input
+    branch, and non-frontend areas.
 
 static files --theme <VENDOR/NAME>... [--locale <L>] [--out <DIR>]
              [--order probe|sorted] [--probe-dir <DIR>]
-             [--deployed-version <V>] [--no-compress]
+             [--deployed-version <V>] [--minify auto|off|js,css] [--no-compress]
     Deploy a theme's FULL static-file package — everything a real
     setup:static-content:deploy (quick strategy, the default) writes,
     byte-faithful (whole-tree gate: blank 1590 + luma 1602 files vs fresh
@@ -277,15 +278,35 @@ static files --theme <VENDOR/NAME>... [--locale <L>] [--out <DIR>]
     (<DIR>/<area>/<Vendor>/<name>/<locale>/…). --order/--probe-dir as in
     `static bundle` (bundle-internal order only). --json prints per-theme
     placement stats (files, bytes, per-kind counts).
-    Not modeled (documented limits): non-frontend areas, minified-mode
-    deploys, the compact/standard strategy artifacts (map.json /
+    --minify (also on `static deploy`) reproduces a MINIFIED deploy
+    (static_deploy/minification.rs). `auto` (default) follows the store:
+    dev/js/minify_files and dev/css/minify_files from config.xml,
+    config.php/env.php `system` and CONFIG__* — never the database — off in
+    developer mode, the `adminhtml` area reading the default scope and
+    everything else the default store view, as Magento does. Every .js/.css
+    then deploys as .min.js/.min.css unless a dev/<type>/minify_exclude regex
+    matches its full static path; a library's shipped x.min.js twin deploys
+    as-is (also under an excluded plain name), anything else is minified with
+    `static minify`'s settings after the css notation passes; LESS entries
+    compile then minify; requirejs-config.min.js and
+    requirejs-min-resolver.min.js are minified; bundles are
+    js/bundle/bundle<N>.min.js built from the minified files under their .min
+    keys; the CssUrls pass signs its lookups and targets, and a
+    {{base_url_path}} url to a stylesheet gains .min. `off` never minifies;
+    `js`, `css` or `js,css` force those types on, for a store whose flags live
+    only in the database. A file our minifier cannot process without dropping
+    content (lightningcss error recovery: star hacks like `*zoom:1`, a
+    truncated stylesheet) deploys UNMINIFIED under its .min name with a
+    warning — Magento would fail it instead. Gated against a real minified
+    deploy of blank, luma and backend with `static verify` (0 changed).
+    Not modeled (documented limits): non-frontend areas, the compact/standard strategy artifacts (map.json /
     requirejs-map.js / result_map.json), non-empty js dictionaries, and the
     parent-package copy fast path (always publishes from source — byte-
     identical here; a theme inheriting a {{base_url_path}} css it does NOT
     recompile would differ, which no stock theme does).
 
 static minify (--css <FILE> | --js <FILE>) [--out <FILE>] [--stdout]
-    Minify ONE CSS or JS file — the .min.* building block of the future
+    Minify ONE CSS or JS file — the .min.* building block of a minified
     `static deploy`, and the ONE pipeline piece that deliberately does NOT
     chase byte-parity with Magento (which uses tubalmartin/cssmin v4.1.1 and
     JShrink): a .min artifact's only contract is semantic equivalence, gated
@@ -296,7 +317,8 @@ static minify (--css <FILE> | --js <FILE>) [--out <FILE>] [--stdout]
       empty (no prefix add/strip), error_recovery is ON with every recovery
       surfaced as a warning on stderr, output iterated to the printer's own
       fixpoint (re-minifying a .min.css is a no-op). Leading /*! license
-      comments are kept.
+      comments are kept, and an `@import url(…)` keeps its url() form (the
+      deploy's CssUrls pass only sees url()).
     - JS: the oxc suite (parse → compress+mangle → codegen) pinned to an ES5
       output floor (no `??`/`?.`/template-literal injection into the AMD
       corpus), require/exports/module reserved from mangling (RequireJS
@@ -331,6 +353,12 @@ static verify --reference <DIR> --output <DIR> [--fail-on-diff] [--byte-exact-cs
     on a `.min`-sibling cache Magento shares process-wide, so the same input can
     legitimately pack differently — the contract is the module SET, verified
     per package, and one module more or less is still a real difference.
+    A minified file (.min.js/.min.css, and a minified package's bundles,
+    compared by module set) whose bytes differ only because Magento minifies
+    with JShrink/cssmin and we do not is `minified` (clean): both sides are
+    re-minified with ours, comments dropped, and must then match (js) or leave
+    the semantic css differ nothing beyond cssmin's own respellings
+    (`opacity = 60` → `opacity=60`, `0%` → `0`).
     `sri-hashes.json` is checked for presence only: Magento's parallel workers
     overwrite each other's entries in it, so the reference differs between two
     runs of the same tree, and its content says nothing about ours. By default only the packages the OUTPUT contains are
