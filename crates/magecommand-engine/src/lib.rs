@@ -17,6 +17,7 @@ pub mod build;
 pub mod classify;
 pub mod codegen;
 pub mod compiled_interceptor;
+pub mod compilehooks;
 pub mod compare;
 pub mod definitions;
 pub mod eventconfig;

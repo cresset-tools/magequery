@@ -2352,12 +2352,22 @@ pub(crate) fn report_rejections(rejections: &[magecommand_engine::rejects::Rejec
     for r in rejections {
         eprintln!("{} {r}", style::stderr::error("error:"));
     }
-    eprintln!(
-        "{} setup:di:compile refuses this configuration too, so {consequence} ({} error(s))",
-        style::stderr::error("di compile failed:"),
-        rejections.len()
-    );
+    let ours = rejections.iter().filter(|r| !r.kind.refused_by_magento()).count();
+    if ours > 0 {
+        eprintln!(
+            "{} {ours} of these extend setup:di:compile itself. We advise against modules \
+             that do; a store that keeps one has to compile with setup:di:compile",
+            style::stderr::note("note:"),
+        );
+    }
+    let why = if ours == rejections.len() {
+        "magecommand does not support modules that extend the compile"
+    } else {
+        "setup:di:compile refuses this configuration too"
+    };
+    eprintln!("{} {why}, so {consequence} ({} error(s))", style::stderr::error("di compile failed:"), rejections.len());
 }
+
 
 /// Name every type the compile left to runtime reflection although di.xml
 /// configures its arguments. Magento's runtime branch never reads that config,
