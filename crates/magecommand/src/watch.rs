@@ -61,6 +61,7 @@ pub fn watch(root: Option<PathBuf>, _json: bool, once: bool) -> anyhow::Result<E
 
     let mut magento = Magento::open(&root)
         .with_context(|| format!("not a Magento root: {}", root.display()))?;
+    crate::warn_composer_fallback(&magento);
 
     // The generated-code scan target, fixed for the server's lifetime: the
     // frozen archive in reproduction mode, else a path that never exists in live
@@ -95,7 +96,7 @@ pub fn watch(root: Option<PathBuf>, _json: bool, once: bool) -> anyhow::Result<E
             t0.elapsed().as_secs_f64()
         );
     } else {
-        crate::report_rejections(&out.rejections, "nothing was written; watching for a fix");
+        crate::report_rejections(&out.rejections, magento.composer_error(), "nothing was written; watching for a fix");
     }
     report_findings(&out);
 
@@ -173,7 +174,7 @@ pub fn watch(root: Option<PathBuf>, _json: bool, once: bool) -> anyhow::Result<E
         }
         let out = compute(&magento, &pristine, &root);
         if !out.rejections.is_empty() {
-            crate::report_rejections(&out.rejections, "the last tree is kept until it compiles");
+            crate::report_rejections(&out.rejections, magento.composer_error(), "the last tree is kept until it compiles");
             if once {
                 break;
             }

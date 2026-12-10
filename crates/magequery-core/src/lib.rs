@@ -490,6 +490,14 @@ impl Magento {
         &self.index.check
     }
 
+    /// Why `vendor/composer/installed.json` could not be read, if it could not. The
+    /// index then falls back to scanning `vendor/` for modules and knows none of the
+    /// composer autoload maps or library paths, so class lookups into vendor
+    /// libraries (`Magento\Framework\…` included) fail.
+    pub fn composer_error(&self) -> Option<&str> {
+        self.index.composer_error.as_deref()
+    }
+
     /// Setup patches: every `Setup/Patch/Data|Schema` class of the enabled modules (the
     /// classes `setup:upgrade` runs), filtered by a class/module substring. With
     /// `include_db`, each is marked applied/pending per the `patch_list` table (clean
