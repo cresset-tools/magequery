@@ -39,6 +39,47 @@ where
     }
 }
 
+/// A list of strings, or an object standing in for one. PHP's `json_encode`
+/// writes an array whose keys are not `0..n` as an object: `tbachert/spi`
+/// removes one `autoload.files` entry with `array_diff()`, which keeps the keys,
+/// so the list arrives as `{"0": "a.php", "2": "b.php"}`. Composer iterates that
+/// like the list, in document order, ignoring the keys; so does this.
+fn list_or_keyed_object<'de: 'a, 'a, D>(deserializer: D) -> Result<Vec<Cow<'a, str>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    struct Item<'a>(#[serde(borrow)] Cow<'a, str>);
+
+    struct ListOrObject<'a>(std::marker::PhantomData<&'a ()>);
+
+    impl<'de: 'a, 'a> serde::de::Visitor<'de> for ListOrObject<'a> {
+        type Value = Vec<Cow<'a, str>>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a list of strings, or an object of strings")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            while let Some(Item(s)) = seq.next_element()? {
+                out.push(s);
+            }
+            Ok(out)
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::with_capacity(map.size_hint().unwrap_or(0));
+            while let Some((_, Item(s))) = map.next_entry::<serde::de::IgnoredAny, Item>()? {
+                out.push(s);
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer.deserialize_any(ListOrObject(std::marker::PhantomData))
+}
+
 pub(crate) struct ComposerPackage {
     /// Package name (`vendor/name`), when the entry has one.
     pub name: Option<String>,
@@ -84,7 +125,7 @@ struct PackageEntry<'a> {
 
 #[derive(Deserialize, Default)]
 struct AutoloadEntry<'a> {
-    #[serde(default, borrow)]
+    #[serde(default, borrow, deserialize_with = "list_or_keyed_object")]
     files: Vec<Cow<'a, str>>,
     /// Each value is a single path or a list of paths.
     #[serde(default, rename = "psr-4", deserialize_with = "map_or_empty_list")]
@@ -236,6 +277,34 @@ mod tests {
         assert_eq!(framework.psr4.len(), 1);
         assert!(framework.psr0.is_empty() && framework.require.is_empty());
         assert!(packages[1].psr4.is_empty() && packages[1].psr0.is_empty());
+    }
+
+    /// tbachert/spi removes one entry from autoload.files with array_diff(), so
+    /// json_encode writes the gapped list as an object. Composer iterates it like
+    /// the list, in document order; one such package used to fail the whole file.
+    #[test]
+    fn keyed_object_stands_in_for_the_files_list() {
+        let vendor = vendor_with(
+            r#"{"packages": [
+                {"name": "open-telemetry/sdk", "install-path": "../open-telemetry/sdk",
+                 "autoload": {"files": {"0": "Common/Util/functions.php", "2": "Common/Dev/Compatibility/_load.php", "10": "_autoload.php"},
+                              "psr-4": {"OpenTelemetry\\SDK\\": ""}}},
+                {"name": "mage-os/framework", "type": "magento2-library",
+                 "install-path": "../mage-os/framework",
+                 "autoload": {"files": ["registration.php"], "psr-4": {"Magento\\Framework\\": ""}}},
+                {"name": "a/escaped", "install-path": "../a/escaped",
+                 "autoload": {"files": {"1": "sub\/f.php"}}}
+            ], "dev": false}"#,
+        );
+        let packages = installed_packages(vendor.path()).expect("parses");
+        assert_eq!(packages.len(), 3);
+        assert_eq!(
+            packages[0].autoload_files,
+            vec!["Common/Util/functions.php", "Common/Dev/Compatibility/_load.php", "_autoload.php"]
+        );
+        assert_eq!(packages[1].autoload_files, vec!["registration.php"]);
+        assert_eq!(packages[1].psr4.len(), 1);
+        assert_eq!(packages[2].autoload_files, vec!["sub/f.php"]);
     }
 
     #[test]
