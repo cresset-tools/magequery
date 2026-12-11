@@ -51,6 +51,13 @@ relabelled. See "Releases: commit subjects are the changelog" in CLAUDE.md.
 [8c23d6a55]: https://github.com/cresset-tools/magequery/commit/8c23d6a55
 
 
+## [0.31.1](https://github.com/cresset-tools/magequery/compare/magequery-v0.31.0...magequery-v0.31.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **magequery:** accept an object for autoload.files in installed.json ([de29fdd](https://github.com/cresset-tools/magequery/commit/de29fddcca467655fca5f9586d6b9d52c02ef0a9))
+
 ## [0.31.0](https://github.com/cresset-tools/magequery/compare/magequery-v0.30.2...magequery-v0.31.0) (2026-12-02)
 
 
