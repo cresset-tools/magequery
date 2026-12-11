@@ -54,7 +54,11 @@ Writes `generated/code` and `generated/metadata`.
   global as its differences from global, as 4.0 does; `--area-config full`
   writes them whole instead. It refuses, writing nothing, what
   `setup:di:compile` refuses: a preference to a class that doesn't exist (or
-  isn't compiled) and a missing plugin class, each with its di.xml line.
+  isn't compiled) and a missing plugin class, each with its di.xml line. It
+  also refuses, as unsupported and not recommended, a module plugin on
+  `setup:di:compile`'s own classes (`Magento\Setup\Module\Di\*`, e.g. Amasty
+  Export Core's), which can generate classes we would miss; such a store
+  compiles with `setup:di:compile`.
   `--fail-on lost-arguments` also fails it (exit 1, tree still written) when
   types lose their di.xml arguments, for a CI gate. Like
   `setup:di:compile`, it removes

@@ -746,22 +746,7 @@ impl ModuleArgs {
         let magento = magequery_core::Magento::open_with_options(root, &opts)
             .with_context(|| format!("not a Magento root: {}{hint}", root.display()))?;
         refuse_duplicate_modules(&magento)?;
-        warn_composer_fallback(&magento);
         Ok(magento)
-    }
-}
-
-/// Say so when `vendor/composer/installed.json` could not be read. The index
-/// then knows modules only from a `vendor/` scan: no library paths, no vendor
-/// autoload maps, no symlinked path-repository modules. Every compile error
-/// that follows (`Magento\Framework\…` "does not exist") traces back to this.
-pub(crate) fn warn_composer_fallback(magento: &magequery_core::Magento) {
-    if let Some(e) = magento.composer_error() {
-        eprintln!(
-            "{} could not read vendor/composer/installed.json ({e}); found modules by scanning \
-             vendor/ instead, so composer autoload maps and libraries are missing",
-            style::stderr::warning("warning:"),
-        );
     }
 }
 
@@ -2299,7 +2284,7 @@ fn compile(
             magecommand_engine::build::compute_outputs_with(&magento, &mut defs, &root, fused, &target);
         lap!("compute outputs (in memory)");
         if !out.rejections.is_empty() {
-            report_rejections(&out.rejections, magento.composer_error(), "nothing was written");
+            report_rejections(&out.rejections, "nothing was written");
             return Ok(ExitCode::FAILURE);
         }
         // Write the whole tree (the compute cleared it first). Direct parallel
@@ -2362,32 +2347,27 @@ fn gate(fail_on: &[magecommand_engine::build::FailOn], lost: &[(String, String)]
 }
 
 /// The di.xml `setup:di:compile` refuses, one line each, then `consequence`:
-/// what the run did about it. With `composer_error` (installed.json unreadable)
-/// the rejections may be ours alone, so the summary blames that instead of
-/// claiming `setup:di:compile` agrees.
-pub(crate) fn report_rejections(
-    rejections: &[magecommand_engine::rejects::Rejection],
-    composer_error: Option<&str>,
-    consequence: &str,
-) {
+/// what the run did about it.
+pub(crate) fn report_rejections(rejections: &[magecommand_engine::rejects::Rejection], consequence: &str) {
     for r in rejections {
         eprintln!("{} {r}", style::stderr::error("error:"));
     }
-    if let Some(e) = composer_error {
+    let ours = rejections.iter().filter(|r| !r.kind.refused_by_magento()).count();
+    if ours > 0 {
         eprintln!(
-            "{} vendor/composer/installed.json could not be read ({e}), so classes from \
-             composer packages look missing; {consequence} ({} error(s))",
-            style::stderr::error("di compile failed:"),
-            rejections.len()
+            "{} {ours} of these extend setup:di:compile itself. We advise against modules \
+             that do; a store that keeps one has to compile with setup:di:compile",
+            style::stderr::note("note:"),
         );
-        return;
     }
-    eprintln!(
-        "{} setup:di:compile refuses this configuration too, so {consequence} ({} error(s))",
-        style::stderr::error("di compile failed:"),
-        rejections.len()
-    );
+    let why = if ours == rejections.len() {
+        "magecommand does not support modules that extend the compile"
+    } else {
+        "setup:di:compile refuses this configuration too"
+    };
+    eprintln!("{} {why}, so {consequence} ({} error(s))", style::stderr::error("di compile failed:"), rejections.len());
 }
+
 
 /// Name every type the compile left to runtime reflection although di.xml
 /// configures its arguments. Magento's runtime branch never reads that config,
