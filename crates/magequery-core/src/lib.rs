@@ -490,14 +490,6 @@ impl Magento {
         &self.index.check
     }
 
-    /// Why `vendor/composer/installed.json` could not be read, if it could not. The
-    /// index then falls back to scanning `vendor/` for modules and knows none of the
-    /// composer autoload maps or library paths, so class lookups into vendor
-    /// libraries (`Magento\Framework\…` included) fail.
-    pub fn composer_error(&self) -> Option<&str> {
-        self.index.composer_error.as_deref()
-    }
-
     /// Setup patches: every `Setup/Patch/Data|Schema` class of the enabled modules (the
     /// classes `setup:upgrade` runs), filtered by a class/module substring. With
     /// `include_db`, each is marked applied/pending per the `patch_list` table (clean
@@ -618,6 +610,15 @@ impl Magento {
     /// packages (`Vendor`); the checks still read the whole merged configuration.
     pub fn doctor(&self, source: Option<model::ModuleSource>) -> DoctorReport {
         doctor::run(self, source)
+    }
+
+    /// The deploy mode from `env.php` `MAGE_MODE` (`developer`, `production`, …), read
+    /// statically — no database, unlike [`info`](Self::info). `None` when `env.php` is
+    /// absent or sets no mode, which Magento treats as `default` mode.
+    pub fn deploy_mode(&self) -> Option<String> {
+        deploy::read_env(&self.index.config_dir, &self.index.vfs)
+            .ok()
+            .and_then(|e| e.get("MAGE_MODE").and_then(|v| v.as_str()).map(str::to_string))
     }
 
     /// The everyday facts, on one screen: version/distribution, deploy mode, maintenance

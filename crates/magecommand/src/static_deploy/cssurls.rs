@@ -33,6 +33,8 @@
 
 use std::collections::BTreeMap;
 
+use super::minification::Minification;
+
 /// `CssUrls::getNormalizedFilePath` — Magento's own `..` collapser, quirks
 /// included. NOT posix normalisation:
 ///
@@ -120,16 +122,27 @@ pub struct UrlContext<'a> {
     pub in_package: &'a dyn Fn(&str) -> bool,
     /// Is this static-root-relative path a file on disk? (step 3)
     pub on_disk: &'a dyn Fn(&str) -> bool,
+    /// The run's minification: in a minified deploy every lookup and every
+    /// rewrite target goes through `addMinifiedSign` (identity when off).
+    pub min: &'a Minification,
 }
 
 /// What a css file's relative url should become, or `None` to leave it.
 pub fn rewrite_url(css_path: &str, url: &str, ctx: &UrlContext) -> Option<String> {
-    let UrlContext { package_path, area, locale, parents, in_package, on_disk } = ctx;
+    let UrlContext { package_path, area, locale, parents, in_package, on_disk, min } = ctx;
     let css_dir = dirname(css_path);
+
+    // A `{{placeholder}}` url (`{{base_url_path}}…` from VariableNotation) is
+    // `getValidExternalUrl`'s: re-pointed at the package that owns the file,
+    // and signed — which is how a minified deploy's `email-inline.min.css`
+    // comes to import `email-fonts.min.css`.
+    if is_external_url(url) {
+        return external_url(url, ctx).filter(|new| new != url);
+    }
 
     // Step 1 — already resolves inside this package.
     let within = normalized_file_path(&format!("{package_path}/{css_dir}/{url}"));
-    if in_package(&within) {
+    if in_package(&min.add_minified_sign(&within)) {
         return None;
     }
 
@@ -141,16 +154,52 @@ pub fn rewrite_url(css_path: &str, url: &str, ctx: &UrlContext) -> Option<String
     // Step 2 — closest ancestor first, matching the bare name within a module.
     for files in parents.iter() {
         if let Some((_, deployed)) = files.iter().find(|(name, _)| *name == lookup) {
-            return Some(format!("{}{}", up_prefix(css_dir), deployed));
+            return Some(format!("{}{}", up_prefix(css_dir), min.add_minified_sign(deployed)));
         }
     }
 
     // Step 3 — the base-theme package for this area/locale, on disk.
-    let in_base = format!("{area}/Magento/base/{locale}/{lookup}");
+    let in_base = min.add_minified_sign(&format!("{area}/Magento/base/{locale}/{lookup}"));
     if on_disk(&in_base) {
         return Some(format!("{}{}", up_prefix(css_dir), in_base));
     }
     None
+}
+
+/// `CssUrls::isExternalUrl` — `preg_match('/{{.*}}/')`.
+fn is_external_url(url: &str) -> bool {
+    url.find("{{").is_some_and(|open| url[open + 2..].contains("}}"))
+}
+
+/// `CssUrls::getValidExternalUrl`: the file the url names (sign removed,
+/// placeholders stripped) is looked up in this package, else in the parent
+/// packages; the text between the first `}}` and the last `/{{` becomes that
+/// package's `<area>/<Vendor>/<theme>`, and the whole url is signed. `None`
+/// where PHP would fail outright (the file is in no package at all).
+fn external_url(url: &str, ctx: &UrlContext) -> Option<String> {
+    let min = ctx.min;
+    let file = normalized_file_path(&min.remove_minified_sign(url));
+    let own = |name: &str| {
+        let full = format!("{}/{name}", ctx.package_path);
+        (ctx.in_package)(&full) || (ctx.in_package)(&min.add_minified_sign(&full))
+    };
+    let owner: String = if own(&file) {
+        ctx.package_path.splitn(4, '/').take(3).collect::<Vec<_>>().join("/")
+    } else {
+        let deployed = ctx
+            .parents
+            .iter()
+            .find_map(|files| files.iter().find(|(name, _)| *name == file).map(|(_, d)| d))?;
+        deployed.splitn(4, '/').take(3).collect::<Vec<_>>().join("/")
+    };
+    let signed = min.add_minified_sign(url);
+    // `preg_replace('/(?<=}})(.*)(?=\/{{)/', …)`: greedy, so from just after
+    // the FIRST `}}` to just before the LAST `/{{` behind it.
+    let Some(start) = signed.find("}}").map(|i| i + 2) else { return Some(signed) };
+    match signed[start..].rfind("/{{") {
+        Some(rel_end) => Some(format!("{}{owner}{}", &signed[..start], &signed[start + rel_end..])),
+        None => Some(signed),
+    }
 }
 
 /// The parent package paths of `<area>/<theme>/<locale>`, CLOSEST ANCESTOR
@@ -242,12 +291,13 @@ pub fn process_package(
     area: &str,
     theme_path: &str,
     locale: &str,
+    min: &Minification,
 ) -> std::io::Result<usize> {
     let in_package = |p: &str| static_root.join(p).is_file();
     let read = |path: &str| std::fs::read_to_string(package_dir.join(path)).ok();
     let mut rewritten = 0usize;
     for (path, updated) in
-        rewrite_package_css(files, &read, &in_package, static_root, area, theme_path, locale)
+        rewrite_package_css(files, &read, &in_package, static_root, area, theme_path, locale, min)
     {
         std::fs::write(package_dir.join(path), updated)?;
         rewritten += 1;
@@ -266,6 +316,7 @@ pub fn rewrite_package_css_in_memory(
     area: &str,
     theme_path: &str,
     locale: &str,
+    min: &Minification,
 ) -> Vec<(String, String)> {
     let package_prefix = format!("{area}/{theme_path}/{locale}/");
     let own: std::collections::HashMap<&str, &[u8]> =
@@ -279,12 +330,13 @@ pub fn rewrite_package_css_in_memory(
     };
     let listing: Vec<(String, Option<std::path::PathBuf>)> =
         files.iter().map(|(p, s, _)| (p.clone(), s.clone())).collect();
-    rewrite_package_css(&listing, &read, &in_package, static_root, area, theme_path, locale)
+    rewrite_package_css(&listing, &read, &in_package, static_root, area, theme_path, locale, min)
 }
 
 /// The pass itself: every css file in `files` whose urls it changes, with its
 /// new content. `read` yields a css file's current content (package-relative
 /// path); `in_package` answers step 1 for a static-root-relative path.
+#[allow(clippy::too_many_arguments)]
 fn rewrite_package_css(
     files: &[(String, Option<std::path::PathBuf>)],
     read: &dyn Fn(&str) -> Option<String>,
@@ -293,6 +345,7 @@ fn rewrite_package_css(
     area: &str,
     theme_path: &str,
     locale: &str,
+    min: &Minification,
 ) -> Vec<(String, String)> {
     let package_path = format!("{area}/{theme_path}/{locale}");
 
@@ -326,6 +379,7 @@ fn rewrite_package_css(
         parents: &parents,
         in_package,
         on_disk: &on_disk,
+        min,
     };
 
     let mut out = Vec::new();
@@ -422,6 +476,7 @@ mod tests {
             "css/styles.css",
             "../../images/attach.png",
             &UrlContext {
+                min: &Minification::disabled(),
                 package_path: "adminhtml/Magento/backend/en_US",
                 area: "adminhtml",
                 locale: "en_US",
@@ -448,6 +503,7 @@ mod tests {
             "css/styles.css",
             "../images/a.png",
             &UrlContext {
+                min: &Minification::disabled(),
                 package_path: "adminhtml/Magento/backend/en_US",
                 area: "adminhtml",
                 locale: "en_US",
@@ -467,6 +523,7 @@ mod tests {
             "css/styles.css",
             "../../images/a.png",
             &UrlContext {
+                min: &Minification::disabled(),
                 package_path: "adminhtml/Magento/backend/en_US",
                 area: "adminhtml",
                 locale: "en_US",
@@ -488,6 +545,7 @@ mod tests {
             "css/styles.css",
             "../../images/nope.png",
             &UrlContext {
+                min: &Minification::disabled(),
                 package_path: "adminhtml/Magento/backend/en_US",
                 area: "adminhtml",
                 locale: "en_US",
@@ -511,6 +569,7 @@ mod tests {
             "css/s.css",
             "../i/a.png",
             &UrlContext {
+                min: &Minification::disabled(),
                 package_path: "adminhtml/Magento/backend/en_US",
                 area: "adminhtml",
                 locale: "en_US",
