@@ -24,8 +24,10 @@ thiserror.workspace = true
 fancy-regex = "0.14"
 
 # .min.css production minification ONLY, behind the `minify` feature — never
-# part of any diff gate (plan §9.4/§9.7). Pinned exactly per plan.
-lightningcss = { version = "=1.0.0-alpha.71", optional = true }
+# part of any diff gate (plan §9.4/§9.7). Pinned exactly per plan. Without
+# default features, as in magecommand: those add the bundler and sourcemaps,
+# and with them rkyv 0.7 (RUSTSEC-2026-0235), which the minifier never needs.
+lightningcss = { version = "=1.0.0-alpha.71", optional = true, default-features = false }
 
 [features]
 default = []
