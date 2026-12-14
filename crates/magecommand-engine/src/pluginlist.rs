@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use magequery_core::{Area, DiExport, Magento, PluginDecl};
+use magequery_core::{plugin_read_rank, Area, DiExport, Magento, PluginDecl, PluginScopeOrder};
 
 use crate::areaconfig::AREA_CODES;
 use crate::definitions::Definitions;
@@ -76,14 +76,23 @@ impl Entry {
 type PluginData = Vec<(String, Vec<(String, Entry)>)>;
 
 /// The scope-read band a declaration belongs to, mirroring the order the
-/// generator loads scopes for a given file: global module files, THEN the
-/// primary app/etc files, THEN the area overlay. (getAllScopes starts with
-/// 'primary', which shuffles the scheme to [global, primary].)
-fn band(d: &PluginDecl) -> u8 {
+/// plugin list loads scopes: `primary` and the module global files in
+/// `order` (see [`PluginScopeOrder`]), THEN the area overlay.
+fn band(d: &PluginDecl, order: PluginScopeOrder) -> u8 {
     match (d.decl_layer, d.decl_load_order) {
-        (0, 0) => 1, // primary (load order 0 is reserved for app/etc files)
-        (0, _) => 0, // module global
-        _ => 2,      // area overlay
+        (0, 0) => plugin_read_rank(0, order), // primary (load order 0 is reserved for app/etc files)
+        (0, _) => plugin_read_rank(1, order), // module global
+        _ => 2,                               // area overlay
+    }
+}
+
+/// The band a global-scope typed virtual type seeds the inheritance in: the
+/// read of the layer whose file carries its typed declaration.
+fn vtype_band(v: &magequery_core::VirtualTypeDecl, order: PluginScopeOrder) -> u8 {
+    if v.source.module.as_str() == "(primary)" {
+        plugin_read_rank(0, order)
+    } else {
+        plugin_read_rank(1, order)
     }
 }
 
@@ -98,16 +107,17 @@ fn plugin_data_of(export: &DiExport) -> PluginData {
         .iter()
         .map(|n| (n.name.as_str(), n))
         .collect();
+    let order = export.plugin_scope_order;
     let subgroup_key = |d: &PluginDecl| -> (u8, u32) {
-        let b = band(d);
+        let b = band(d, order);
         let spelled = if d.target_backslash {
             format!("\\{}", d.target.as_str())
         } else {
             d.target.as_str().to_owned()
         };
-        let slot = node_pos.get(spelled.as_str()).and_then(|n| match b {
-            0 => n.modules,
-            1 => n.primary,
+        let slot = node_pos.get(spelled.as_str()).and_then(|n| match (d.decl_layer, d.decl_load_order) {
+            (0, 0) => n.primary,
+            (0, _) => n.modules,
             _ => n.overlay,
         });
         (b, slot.unwrap_or(u32::MAX))
@@ -320,8 +330,8 @@ pub fn generate(magento: &Magento, defs: &Definitions) -> GeneratedPluginLists {
         let filename = format!("{}|plugin-list.php", sorted.join("|"));
 
         // Seeds: typed virtual types per newly-read layer, in each layer's
-        // NODE order (module-band read first, then primary; area files seed
-        // their own overlay only).
+        // NODE order (`primary` and the module band in the export's scope
+        // order; area files seed their own overlay only).
         let node_pos: HashMap<&str, &magequery_core::TypeNodePosition> = export
             .node_positions
             .iter()
@@ -340,12 +350,13 @@ pub fn generate(magento: &Magento, defs: &Definitions) -> GeneratedPluginLists {
                 // The seed fires in the layer whose doc carries the TYPED
                 // declaration; the node position within that layer's doc.
                 let typed_primary = v.source.module.as_str() == "(primary)";
+                let band = vtype_band(v, export.plugin_scope_order);
                 if typed_primary {
                     let slot = pos.and_then(|n| n.primary).unwrap_or(v.decl_order);
-                    (1u8, slot, v.name.as_str())
+                    (band, slot, v.name.as_str())
                 } else {
                     let slot = pos.and_then(|n| n.modules).unwrap_or(v.decl_order);
-                    (0u8, slot, v.name.as_str())
+                    (band, slot, v.name.as_str())
                 }
             })
             .collect();
@@ -519,10 +530,11 @@ pub fn plugin_chains(
         .iter()
         .map(|v| {
             let pos = node_pos.get(v.name.as_str());
+            let band = vtype_band(v, global_export.plugin_scope_order);
             if v.source.module.as_str() == "(primary)" {
-                (1u8, pos.and_then(|n| n.primary).unwrap_or(v.decl_order), v.name.as_str())
+                (band, pos.and_then(|n| n.primary).unwrap_or(v.decl_order), v.name.as_str())
             } else {
-                (0u8, pos.and_then(|n| n.modules).unwrap_or(v.decl_order), v.name.as_str())
+                (band, pos.and_then(|n| n.modules).unwrap_or(v.decl_order), v.name.as_str())
             }
         })
         .collect();
@@ -1106,10 +1118,11 @@ fn runtime_seeds<'e>(scope: &RuntimeScope, seed_export: &'e DiExport, area_filte
             let pos = node_pos.get(v.name.as_str());
             match scope {
                 RuntimeScope::Global => {
+                    let band = vtype_band(v, seed_export.plugin_scope_order);
                     if v.source.module.as_str() == "(primary)" {
-                        (1u8, pos.and_then(|n| n.primary).unwrap_or(v.decl_order), v.name.as_str())
+                        (band, pos.and_then(|n| n.primary).unwrap_or(v.decl_order), v.name.as_str())
                     } else {
-                        (0u8, pos.and_then(|n| n.modules).unwrap_or(v.decl_order), v.name.as_str())
+                        (band, pos.and_then(|n| n.modules).unwrap_or(v.decl_order), v.name.as_str())
                     }
                 }
                 _ => (2u8, pos.and_then(|n| n.overlay).unwrap_or(v.decl_order), v.name.as_str()),

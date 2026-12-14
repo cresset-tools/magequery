@@ -62,8 +62,8 @@ pub use error::{Diagnostic, Error, Result, Severity};
 pub use engine::index::OpenOptions;
 pub use ids::{Area, ClassName, ConfigPath, EventName, ModuleName};
 pub use model::{
-    plugin_read_rank, DiExport, DiSummary, ObjectRef, PluginDecl, PreferenceDecl, TypeArgDecl,
-    TypeNodePosition, TypeSharedDecl, VirtualTypeDecl,
+    plugin_read_rank, DiExport, DiSummary, ObjectRef, PluginDecl, PluginScopeOrder, PreferenceDecl,
+    TypeArgDecl, TypeNodePosition, TypeSharedDecl, VirtualTypeDecl,
 };
 pub use model::{
     AclResource, AdminRole, AdminRule, AdminUser, ArgItem, ArgValue, Argument, BaselineEntry, BaselineOutcome, ByArea,
@@ -287,10 +287,26 @@ impl Magento {
                 &self.index.config_dir,
                 &self.index.modules,
                 &self.index.vfs,
+                self.plugin_scope_order(),
                 &mut diagnostics,
             );
             DiBuilt { index, diagnostics, exports: Default::default() }
         })
+    }
+
+    /// The order the compiled plugin lists read the `primary` and module
+    /// `global` scopes in: [`OpenOptions::plugin_scope_order`] when set, else
+    /// read off the installed `PluginListGenerator`, else
+    /// [`PluginScopeOrder::ModulesFirst`]. See [`PluginScopeOrder`].
+    pub fn plugin_scope_order(&self) -> PluginScopeOrder {
+        if let Some(order) = self.index.plugin_scope_order {
+            return order;
+        }
+        self.index
+            .resolver
+            .file_for(&ClassName::new(PluginScopeOrder::GENERATOR_CLASS))
+            .and_then(|path| self.index.vfs.read_to_string(&path).ok())
+            .map_or(PluginScopeOrder::ModulesFirst, |src| PluginScopeOrder::of_generator_source(&src))
     }
 
     /// The merged DI config, built (and its diagnostics collected) on first DI query.
@@ -369,6 +385,7 @@ impl Magento {
                 arguments: Vec::new(),
                 shared: Vec::new(),
                 node_positions: Vec::new(),
+                plugin_scope_order: self.di_index().config(Area::Global).plugin_scope_order,
             },
         }
     }
@@ -390,8 +407,8 @@ impl Magento {
     /// OWN overlay files only (no global base) — the per-scope config the
     /// compiled plugin lists read for a custom area.
     pub fn di_export_custom_area_overlay(&self, code: &str) -> DiExport {
-        engine::di::merge_custom_area(&self.index.modules, code, engine::di::AreaConfig::default())
-            .export(Area::Global)
+        let base = engine::di::AreaConfig::with_order(self.di_index().config(Area::Global).plugin_scope_order);
+        engine::di::merge_custom_area(&self.index.modules, code, base).export(Area::Global)
     }
 
     /// Non-fatal problems found while indexing. Includes di.xml parse problems once the DI

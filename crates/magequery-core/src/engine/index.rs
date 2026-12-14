@@ -40,6 +40,8 @@ pub(crate) struct Index {
     /// Modules then come from a `vendor/` scan, and every library path, vendor
     /// PSR-4/PSR-0 map and symlinked path-repository module is missing.
     pub composer_error: Option<String>,
+    /// [`OpenOptions::plugin_scope_order`] as given, when set.
+    pub plugin_scope_order: Option<crate::model::PluginScopeOrder>,
 }
 
 /// How [`Index::build`] decides which modules exist and in what order.
@@ -61,6 +63,13 @@ pub struct OpenOptions {
     /// `DirectoryList::CONFIG`, which an integration-test sandbox moves to
     /// `<sandbox>/etc` through `MAGE_DIRS`. Code is still read from the root.
     pub config_dir: Option<PathBuf>,
+    /// The order the compiled plugin lists read the `primary` and module
+    /// `global` scopes in. `None`: the order the installed
+    /// `Magento\Framework\Interception\PluginListGenerator` compiles them in,
+    /// or [`PluginScopeOrder::ModulesFirst`](crate::model::PluginScopeOrder)
+    /// when its source is not there. Set it to `ModulesFirst` to model the
+    /// runtime's own `primary`-scope load instead of a compile.
+    pub plugin_scope_order: Option<crate::model::PluginScopeOrder>,
 }
 
 /// The slice of a composer package `deps`/`info` need: who it is, where it lives (to map
@@ -281,6 +290,7 @@ impl Index {
             config_dir: etc,
             config_override: opts.config_dir.clone(),
             composer_error,
+            plugin_scope_order: opts.plugin_scope_order,
         })
     }
 }

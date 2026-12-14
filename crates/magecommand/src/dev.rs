@@ -48,11 +48,21 @@ impl Phases {
     }
 }
 
+/// Open the project the way the developer-mode runtime reads it. The plugin
+/// list this command prefills is the one `PluginList` builds on a
+/// `primary`-scope load, which reads module `global` before `primary` on
+/// every platform — whatever order the installed `setup:di:compile` uses.
+fn open_runtime(root: &Path) -> Result<Magento> {
+    let mut opts = magequery_core::OpenOptions::default();
+    opts.plugin_scope_order = Some(magequery_core::PluginScopeOrder::ModulesFirst);
+    Magento::open_with_options(root, &opts).map_err(|e| anyhow!(e))
+}
+
 pub fn upgrade(root: Option<PathBuf>, json: bool, opts: &Options) -> Result<ExitCode> {
     let start = Instant::now();
     limit_threads();
     let root = root.unwrap_or_else(|| PathBuf::from("."));
-    let mut mage = Magento::open(&root).map_err(|e| anyhow!(e))?;
+    let mut mage = open_runtime(&root)?;
     if mage.info().mode.as_deref() == Some("production") {
         bail!("MAGE_MODE is production: `magecommand dev upgrade` is for development; run bin/magento setup:upgrade");
     }
@@ -77,7 +87,7 @@ pub fn upgrade(root: Option<PathBuf>, json: bool, opts: &Options) -> Result<Exit
             let path = mage.root().join("app/etc/env.php");
             std::fs::write(&path, contents).with_context(|| format!("writing {}", path.display()))?;
             done.push("env.php: removed the deprecated SET NAMES utf8".into());
-            mage = Magento::open(&root).map_err(|e| anyhow!(e))?;
+            mage = open_runtime(&root)?;
         }
         EnvPhpUpdate::CannotReproduce(why) => needs_php.push(why),
     }
@@ -100,7 +110,7 @@ pub fn upgrade(root: Option<PathBuf>, json: bool, opts: &Options) -> Result<Exit
                 what.push("reordered".into());
             }
             done.push(format!("config.php: {}", what.join("; ")));
-            mage = Magento::open(&root).map_err(|e| anyhow!(e))?;
+            mage = open_runtime(&root)?;
         }
         ConfigPhpUpdate::CannotReproduce(why) => needs_php.push(why),
     }
