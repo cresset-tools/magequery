@@ -2684,6 +2684,8 @@ mod tests {
     /// A renamed pair whose archive side matches the output's list re-derived
     /// reading `primary` first is explained; one that does not stays a renamed
     /// change. Without a re-derivation (any other platform) nothing changes.
+    /// Not run on Windows: plugin-list names contain `|` (see above).
+    #[cfg(not(windows))]
     #[test]
     fn claims_a_renamed_plugin_list_pair_only_when_primary_first_reproduces_it() {
         let disabled = HashSet::new();

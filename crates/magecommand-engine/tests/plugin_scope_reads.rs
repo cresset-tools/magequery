@@ -187,6 +187,7 @@ fn primary_scope_wins_over_module_global_in_plugin_lists() {
 /// Install a stand-in for Magento Open Source's `PluginListGenerator`: the
 /// line of `write()` the scope order is read off. Its `write()` only APPENDS a
 /// scope the scheme lacks (2.4.4 through 2.4.9, and Mage-OS before 3.0).
+#[cfg(not(windows))]
 fn magento_open_source_generator(root: &Path) {
     put(
         root,
@@ -239,6 +240,7 @@ class PluginListGenerator
 
 /// The spliced probe of the test above, as `app/etc/di.xml` and the module's
 /// `etc/di.xml`.
+#[cfg(not(windows))]
 fn splice_scope_pair(root: &Path) {
     put(
         root,
@@ -268,6 +270,7 @@ fn splice_scope_pair(root: &Path) {
 
 /// The `global|primary` list re-derived reading `primary` first, as `di
 /// verify` does for a Magento Open Source archive.
+#[cfg(not(windows))]
 fn rederive_primary_first(root: &Path) -> String {
     let lists = PrimaryFirstPluginLists::derive(root).expect("re-derive the plugin lists");
     std::fs::read_to_string(lists.path().join("metadata/global|primary|plugin-list.php")).expect("global list")
@@ -288,6 +291,10 @@ fn rederive_primary_first(root: &Path) -> String {
 ///
 /// `scope_reset` takes the module's `type` and the mapper's default
 /// `sortOrder` 0, because the module's declaration omits it.
+///
+/// Not run on Windows: the re-derived lists are written to disk under names
+/// containing `|`, which a Windows filename cannot hold.
+#[cfg(not(windows))]
 #[test]
 fn magento_open_source_compiles_modules_first_and_rederives_primary_first() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -344,6 +351,8 @@ fn magento_open_source_compiles_modules_first_and_rederives_primary_first() {
 /// — every `after` plugin on the outer level. The runtime reads the module
 /// first, which puts `app/etc`'s plugin INSIDE the around plugin; that is
 /// what magecommand compiles, and the re-derivation reproduces Magento's file.
+/// Not run on Windows, for the same reason as the test above.
+#[cfg(not(windows))]
 #[test]
 fn tied_plugins_run_in_scope_read_order() {
     let tmp = tempfile::tempdir().expect("tempdir");
