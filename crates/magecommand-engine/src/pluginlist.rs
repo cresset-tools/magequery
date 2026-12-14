@@ -1332,3 +1332,41 @@ pub fn plugin_classes_on(magento: &Magento, types: &HashSet<String>) -> Vec<Stri
     }
     out
 }
+
+/// The plugin lists a compile of `root` writes, re-derived reading `primary`
+/// before module `global` — the order Magento Open Source's
+/// `setup:di:compile` writes them in — under their usual `metadata/…` paths in
+/// a temporary directory. `di verify` compares an archive against these to
+/// set that order apart from a real difference; magecommand never ships them,
+/// because the runtime never loads those files (magento/magento2#40407).
+pub struct PrimaryFirstPluginLists {
+    dir: tempfile::TempDir,
+}
+
+impl PrimaryFirstPluginLists {
+    /// Run the compile with [`PluginScopeOrder::PrimaryFirst`] and keep only
+    /// its plugin lists. `None` when the root cannot be opened or the files
+    /// cannot be written.
+    pub fn derive(root: &std::path::Path) -> Option<Self> {
+        let mut opts = magequery_core::OpenOptions::default();
+        opts.plugin_scope_order = Some(PluginScopeOrder::PrimaryFirst);
+        let magento = Magento::open_with_options(root, &opts).ok()?;
+        let mut defs = Definitions::scan(&magento, root, &root.join("generated/code"));
+        let outputs = crate::build::compute_outputs(&magento, &mut defs, root);
+        let dir = tempfile::tempdir().ok()?;
+        for (name, content) in &outputs.files {
+            if !name.ends_with("plugin-list.php") {
+                continue;
+            }
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent()?).ok()?;
+            std::fs::write(&path, content).ok()?;
+        }
+        Some(PrimaryFirstPluginLists { dir })
+    }
+
+    /// The directory the lists were written under.
+    pub fn path(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+}

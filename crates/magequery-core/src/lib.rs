@@ -294,14 +294,21 @@ impl Magento {
         })
     }
 
-    /// The order the compiled plugin lists read the `primary` and module
+    /// The order the merged plugin config reads the `primary` and module
     /// `global` scopes in: [`OpenOptions::plugin_scope_order`] when set, else
-    /// read off the installed `PluginListGenerator`, else
-    /// [`PluginScopeOrder::ModulesFirst`]. See [`PluginScopeOrder`].
+    /// [`PluginScopeOrder::ModulesFirst`] — the order the plugin lists that
+    /// are actually loaded are built in, on every platform. See
+    /// [`PluginScopeOrder`].
     pub fn plugin_scope_order(&self) -> PluginScopeOrder {
-        if let Some(order) = self.index.plugin_scope_order {
-            return order;
-        }
+        self.index.plugin_scope_order.unwrap_or_default()
+    }
+
+    /// The order the installed `setup:di:compile` writes its plugin lists in,
+    /// read off `Magento\Framework\Interception\PluginListGenerator`;
+    /// [`PluginScopeOrder::ModulesFirst`] when its source is not there. Only a
+    /// comparison against that compile's output needs it: on Magento Open
+    /// Source the runtime never loads those files (magento/magento2#40407).
+    pub fn installed_plugin_scope_order(&self) -> PluginScopeOrder {
         self.index
             .resolver
             .file_for(&ClassName::new(PluginScopeOrder::GENERATOR_CLASS))

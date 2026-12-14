@@ -456,17 +456,22 @@ pub struct PluginDecl {
 ///   Mage-OS's before 3.0) only APPENDS a scope it does not have yet, and the
 ///   setup operation drops `primary` from the scopes it compiles, so every
 ///   compiled list reads `[primary, global]`: `primary` first, and a module
-///   overrides it. Verified against a 2.4.9 `setup:di:compile`.
+///   overrides it. Verified against a 2.4.9 `setup:di:compile`. Those files
+///   are never loaded: their cache ids do not match the ones the runtime asks
+///   for (magento/magento2#40407), so the runtime rebuilds the lists itself,
+///   module `global` first. magecommand therefore always compiles
+///   `ModulesFirst`; `PrimaryFirst` only re-derives Magento's files, so
+///   `di verify` can tell that difference apart from a real one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[derive(serde::Serialize)]
 #[non_exhaustive]
 pub enum PluginScopeOrder {
-    /// Module `global` first, then `primary`: the runtime's `primary`-scope
-    /// load, and Mage-OS's `setup:di:compile`.
+    /// Module `global` first, then `primary`: the plugin lists the runtime
+    /// loads, on every platform, and Mage-OS 3.0+'s `setup:di:compile`.
     #[default]
     ModulesFirst,
-    /// `primary` first, then module `global`: Magento Open Source / Adobe
-    /// Commerce `setup:di:compile`.
+    /// `primary` first, then module `global`: the files Magento Open Source /
+    /// Adobe Commerce `setup:di:compile` writes and its runtime never loads.
     PrimaryFirst,
 }
 

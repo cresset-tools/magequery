@@ -123,6 +123,45 @@ Compare the file sizes first when one shows up. A per-area list that is a fracti
 the archive's is missing the global plugin baseline every area is reset to — the shape
 of a bug fixed in #129, where only the first area compiled kept it.
 
+One content difference is explained, in a group of its own: see
+[Plugin-list primary first](#plugin-list-primary-first).
+
+## Plugin-list primary first
+
+*DI config.* A renamed plugin-list pair whose content differs only because the two
+compiles read the `primary` scope (`app/etc/di.xml`) and the modules' `global` scope
+in the opposite order.
+
+Magento Open Source's `PluginListGenerator::write()` only appends a scope its
+`scopePriorityScheme` lacks, and the setup operation never compiles `primary` on its
+own, so every list it writes reads `[primary, global]`. Mage-OS 3.0+ moves the scope
+being compiled to the end, as the runtime `PluginList::_loadScopedData()` does, and
+reads `[global, primary]`. magecommand writes the latter on every platform. On a type
+with plugins in both `app/etc/di.xml` and a module the order matters: the later read
+wins a plugin both declare, and among plugins tied on `sortOrder` the earlier read's
+run first. Magento's own `execute_commit_callbacks` on the DB adapter, next to a module
+that adds an `around` plugin on `commit()` without a `sortOrder`, is the common case:
+
+```
+changed  metadata/primary|global|plugin-list.php
+           written as global|primary|plugin-list.php (expected: magecommand sorts the scope names)
+           2 type(s) with differing entries:
+             changed  Magento\Framework\DB\Adapter\AdapterInterface
+             extra    Magento\Framework\DB\Adapter\AdapterInterface_commit_<around plugin>
+```
+
+Magento Open Source never loads those files: their cache ids do not match the ones its
+runtime asks for (see [Plugin-list scope order](#plugin-list-scope-order)), so the
+runtime rebuilds the lists itself, modules first — what magecommand writes. The
+archive's order describes no behaviour.
+
+The pair is claimed only when it is exactly that. When the checkout's generator is
+Magento Open Source's (its `write()` tests `in_array($scope, …)`), `di verify`
+re-derives magecommand's plugin lists reading `primary` first, and claims each pair
+whose archive side is equivalent to the re-derived file. Any other content difference
+keeps the pair unexplained. The re-derivation is a compile, so it runs only when a
+renamed pair differs.
+
 ## Disabled-module artifacts
 
 *Generated code.* Interceptors, proxies and factories for classes in modules that are

@@ -63,12 +63,11 @@ pub struct OpenOptions {
     /// `DirectoryList::CONFIG`, which an integration-test sandbox moves to
     /// `<sandbox>/etc` through `MAGE_DIRS`. Code is still read from the root.
     pub config_dir: Option<PathBuf>,
-    /// The order the compiled plugin lists read the `primary` and module
-    /// `global` scopes in. `None`: the order the installed
-    /// `Magento\Framework\Interception\PluginListGenerator` compiles them in,
-    /// or [`PluginScopeOrder::ModulesFirst`](crate::model::PluginScopeOrder)
-    /// when its source is not there. Set it to `ModulesFirst` to model the
-    /// runtime's own `primary`-scope load instead of a compile.
+    /// The order the merged plugin config reads the `primary` and module
+    /// `global` scopes in. `None` is
+    /// [`PluginScopeOrder::ModulesFirst`](crate::model::PluginScopeOrder), the
+    /// order the runtime loads plugin lists in. `PrimaryFirst` reproduces
+    /// Magento Open Source's `setup:di:compile`, for comparing against it.
     pub plugin_scope_order: Option<crate::model::PluginScopeOrder>,
 }
 

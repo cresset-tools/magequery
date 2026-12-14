@@ -7,14 +7,15 @@
 //! config, and the two disagree about the `primary`/`global` pair in two
 //! independent ways:
 //!
-//!   ORDER  Mage-OS 3.0+'s generator reads module `global` first and
-//!          `primary` second, so `app/etc/di.xml` wins the pair. (`write()`
-//!          moves the scope being compiled to the END of `scopePriorityScheme`
-//!          and is called with `primary`, not `global`.) Magento Open Source's
-//!          only appends, and never compiles `primary` on its own, so it reads
-//!          `primary` first, as the ObjectManager config does, and a module
-//!          overrides it. Which one applies is read off the installed
-//!          `PluginListGenerator`.
+//!   ORDER  the plugin lists read module `global` first and `primary` second,
+//!          so `app/etc/di.xml` wins the pair. (Mage-OS 3.0+'s `write()` moves
+//!          the scope being compiled to the END of `scopePriorityScheme` and is
+//!          called with `primary`, not `global`; the runtime's `PluginList`
+//!          does the same on every platform.) Magento Open Source's
+//!          `setup:di:compile` reads `primary` first, but into files its
+//!          runtime never loads (magento/magento2#40407), so magecommand
+//!          compiles modules-first there too and only re-derives Magento's
+//!          order for `di verify`.
 //!
 //!   FILES  the generator's primary glob is `{di.xml,*/di.xml}` — the exact
 //!          filename — against the ObjectManager config's
@@ -32,6 +33,7 @@ use std::path::Path;
 
 use magecommand_engine::build::compute_outputs;
 use magecommand_engine::definitions::Definitions;
+use magecommand_engine::pluginlist::PrimaryFirstPluginLists;
 use magequery_core::{Magento, PluginScopeOrder};
 
 /// Write one file, creating parents.
@@ -93,9 +95,8 @@ fn file_of<'a>(files: &'a [(String, String)], name: &str) -> &'a str {
         })
 }
 
-/// Scope ORDER on Mage-OS 3.0+ (and the default when the generator's source
-/// is not in the tree): the plugin lists read `primary` AFTER module `global`,
-/// so `app/etc/di.xml` wins the pair.
+/// Scope ORDER: the plugin lists read `primary` AFTER module `global`, so
+/// `app/etc/di.xml` wins the pair.
 ///
 /// Ground truth, from a real compile with the primary `<type>` spliced into
 /// `app/etc/di.xml` (a second `app/etc/*di.xml` would not have been read at
@@ -236,26 +237,9 @@ class PluginListGenerator
     );
 }
 
-/// Scope ORDER on Magento Open Source: `primary` is read FIRST, so the
-/// module's re-declaration wins the pair, and plugins only `primary` declares
-/// come before the module's.
-///
-/// Ground truth: the same splice as the test above, compiled by Magento Open
-/// Source 2.4.9's `setup:di:compile`:
-///
-/// ```text
-/// MAGENTO  _data: scope_reset(0,Replaced) scope_kept(80,Late) scope_middle(10,Middle)
-///          Pair_act___self: after [scope_reset, scope_middle, scope_kept]
-/// ```
-///
-/// `scope_reset` takes the module's `type` and the mapper's default
-/// `sortOrder` 0, because the module's declaration omits it.
-#[test]
-fn magento_open_source_reads_primary_before_module_global() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let root = tmp.path();
-    scaffold(root);
-    magento_open_source_generator(root);
+/// The spliced probe of the test above, as `app/etc/di.xml` and the module's
+/// `etc/di.xml`.
+fn splice_scope_pair(root: &Path) {
     put(
         root,
         "app/etc/di.xml",
@@ -280,14 +264,51 @@ fn magento_open_source_reads_primary_before_module_global() {
 </config>
 "#,
     );
+}
+
+/// The `global|primary` list re-derived reading `primary` first, as `di
+/// verify` does for a Magento Open Source archive.
+fn rederive_primary_first(root: &Path) -> String {
+    let lists = PrimaryFirstPluginLists::derive(root).expect("re-derive the plugin lists");
+    std::fs::read_to_string(lists.path().join("metadata/global|primary|plugin-list.php")).expect("global list")
+}
+
+/// On Magento Open Source, magecommand still COMPILES modules-first — the
+/// order the runtime rebuilds the lists in, since it never loads the ones
+/// `setup:di:compile` writes (magento/magento2#40407). Only the re-derivation
+/// `di verify` compares a Magento archive against reads `primary` first.
+///
+/// Ground truth for that re-derivation: the same splice, compiled by Magento
+/// Open Source 2.4.9's `setup:di:compile`:
+///
+/// ```text
+/// MAGENTO  _data: scope_reset(0,Replaced) scope_kept(80,Late) scope_middle(10,Middle)
+///          Pair_act___self: after [scope_reset, scope_middle, scope_kept]
+/// ```
+///
+/// `scope_reset` takes the module's `type` and the mapper's default
+/// `sortOrder` 0, because the module's declaration omits it.
+#[test]
+fn magento_open_source_compiles_modules_first_and_rederives_primary_first() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    scaffold(root);
+    magento_open_source_generator(root);
+    splice_scope_pair(root);
 
     let magento = Magento::open(root).expect("open synthetic root");
-    assert_eq!(magento.plugin_scope_order(), PluginScopeOrder::PrimaryFirst);
+    assert_eq!(magento.installed_plugin_scope_order(), PluginScopeOrder::PrimaryFirst);
+    assert_eq!(magento.plugin_scope_order(), PluginScopeOrder::ModulesFirst);
 
+    // The compile: unchanged, app/etc wins.
     let files = compile(root);
     let list = file_of(&files, "metadata/global|primary|plugin-list.php");
+    assert!(entry_of(list, "scope_reset").contains("Acme\\\\Scope\\\\Plugin\\\\Early"));
+    assert_eq!(data_key_order(list), ["scope_reset", "scope_middle", "scope_kept"]);
 
-    let entry = entry_of(list, "scope_reset");
+    // The re-derivation: Magento's order.
+    let list = rederive_primary_first(root);
+    let entry = entry_of(&list, "scope_reset");
     assert!(
         entry.contains("'sortOrder' => 0"),
         "the module's re-declaration (no sortOrder: 0) must win, got:\n{entry}"
@@ -297,11 +318,11 @@ fn magento_open_source_reads_primary_before_module_global() {
         "the module's type must win, got:\n{entry}"
     );
     assert_eq!(
-        processed_chain(list, "Acme\\\\Scope\\\\Model\\\\Pair_act___self"),
+        processed_chain(&list, "Acme\\\\Scope\\\\Model\\\\Pair_act___self"),
         ["scope_reset", "scope_middle", "scope_kept"]
     );
     assert_eq!(
-        data_key_order(list),
+        data_key_order(&list),
         ["scope_reset", "scope_kept", "scope_middle"],
         "_data must carry array_replace_recursive(primary, global) key order"
     );
@@ -313,45 +334,42 @@ fn magento_open_source_reads_primary_before_module_global() {
 /// `app/etc/di.xml` declares an `after` plugin and a module an `after` and an
 /// `around` plugin on the same type, none with a `sortOrder` — the shape of
 /// Magento's own `execute_commit_callbacks` on the DB adapter meeting a
-/// module that wraps `commit()`. Ground truth from Magento Open Source
-/// 2.4.9's `setup:di:compile` for that real case:
+/// module that wraps `commit()`. Magento Open Source 2.4.9's
+/// `setup:di:compile` writes, for that real case:
 ///
 /// ```text
 /// <type>_commit___self => [4 => [execute_commit_callbacks, <module after>], 2 => <module around>]
 /// ```
 ///
-/// — no `<type>_commit_<module around>` key: every `after` plugin is on the
-/// outer level. Reading the module first instead puts `app/etc`'s plugin
-/// INSIDE the around plugin, which is what Mage-OS 3.0+ compiles.
+/// — every `after` plugin on the outer level. The runtime reads the module
+/// first, which puts `app/etc`'s plugin INSIDE the around plugin; that is
+/// what magecommand compiles, and the re-derivation reproduces Magento's file.
 #[test]
 fn tied_plugins_run_in_scope_read_order() {
-    let compile_tie = |open_source: bool| -> String {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let root = tmp.path();
-        scaffold(root);
-        if open_source {
-            magento_open_source_generator(root);
-        }
-        put(
-            root,
-            "app/code/Acme/Scope/Plugin/Wrap.php",
-            "<?php\n\nnamespace Acme\\Scope\\Plugin;\n\nclass Wrap\n{\n    public function aroundAct($subject, callable $proceed, int $n): int\n    {\n        return $proceed($n);\n    }\n}\n",
-        );
-        put(
-            root,
-            "app/etc/di.xml",
-            r#"<?xml version="1.0"?>
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    scaffold(root);
+    magento_open_source_generator(root);
+    put(
+        root,
+        "app/code/Acme/Scope/Plugin/Wrap.php",
+        "<?php\n\nnamespace Acme\\Scope\\Plugin;\n\nclass Wrap\n{\n    public function aroundAct($subject, callable $proceed, int $n): int\n    {\n        return $proceed($n);\n    }\n}\n",
+    );
+    put(
+        root,
+        "app/etc/di.xml",
+        r#"<?xml version="1.0"?>
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="urn:magento:framework:ObjectManager/etc/config.xsd">
     <type name="Acme\Scope\Model\Pair">
         <plugin name="core_after" type="Acme\Scope\Plugin\Early"/>
     </type>
 </config>
 "#,
-        );
-        put(
-            root,
-            "app/code/Acme/Scope/etc/di.xml",
-            r#"<?xml version="1.0"?>
+    );
+    put(
+        root,
+        "app/code/Acme/Scope/etc/di.xml",
+        r#"<?xml version="1.0"?>
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="urn:magento:framework:ObjectManager/etc/config.xsd">
     <type name="Acme\Scope\Model\Pair">
         <plugin name="module_after" type="Acme\Scope\Plugin\Late"/>
@@ -359,31 +377,29 @@ fn tied_plugins_run_in_scope_read_order() {
     </type>
 </config>
 "#,
-        );
-        let files = compile(root);
-        file_of(&files, "metadata/global|primary|plugin-list.php").to_owned()
-    };
-
-    let open_source = compile_tie(true);
-    assert_eq!(
-        processed_chain(&open_source, "Acme\\\\Scope\\\\Model\\\\Pair_act___self"),
-        ["core_after", "module_after", "module_around"],
-        "Magento Open Source: both after plugins on the outer level"
-    );
-    assert!(
-        !open_source.contains("Pair_act_module_around"),
-        "Magento Open Source: nothing runs inside the around plugin:\n{open_source}"
     );
 
-    let mage_os = compile_tie(false);
+    let files = compile(root);
+    let compiled = file_of(&files, "metadata/global|primary|plugin-list.php");
     assert_eq!(
-        processed_chain(&mage_os, "Acme\\\\Scope\\\\Model\\\\Pair_act___self"),
+        processed_chain(compiled, "Acme\\\\Scope\\\\Model\\\\Pair_act___self"),
         ["module_after", "module_around"]
     );
     assert_eq!(
-        processed_chain(&mage_os, "Acme\\\\Scope\\\\Model\\\\Pair_act_module_around"),
+        processed_chain(compiled, "Acme\\\\Scope\\\\Model\\\\Pair_act_module_around"),
         ["core_after"],
         "modules read first: app/etc's after plugin runs inside the around plugin"
+    );
+
+    let rederived = rederive_primary_first(root);
+    assert_eq!(
+        processed_chain(&rederived, "Acme\\\\Scope\\\\Model\\\\Pair_act___self"),
+        ["core_after", "module_after", "module_around"],
+        "primary first: both after plugins on the outer level"
+    );
+    assert!(
+        !rederived.contains("Pair_act_module_around"),
+        "primary first: nothing runs inside the around plugin:\n{rederived}"
     );
 }
 
