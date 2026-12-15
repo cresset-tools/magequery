@@ -313,6 +313,19 @@ fn magento_open_source_compiles_modules_first_and_rederives_primary_first() {
     assert!(entry_of(list, "scope_reset").contains("Acme\\\\Scope\\\\Plugin\\\\Early"));
     assert_eq!(data_key_order(list), ["scope_reset", "scope_middle", "scope_kept"]);
 
+    // The re-derivation compiles what `di compile` compiles, whatever another
+    // compile left in `generated/`: its modules-first list is the compiled one.
+    let compiled = list.to_owned();
+    put(
+        root,
+        "generated/code/Acme/Scope/Model/Pair/Interceptor.php",
+        "<?php\n\nnamespace Acme\\Scope\\Model\\Pair;\n\nclass Interceptor extends \\Acme\\Scope\\Model\\Pair\n{\n    public function stale(): void\n    {\n    }\n}\n",
+    );
+    let lists = ScopeOrderPluginLists::derive(root).expect("re-derive the plugin lists");
+    let modules_first =
+        std::fs::read_to_string(lists.path().join("modules-first/global|primary|plugin-list.php")).expect("global list");
+    assert_eq!(modules_first, compiled, "the modules-first re-derivation must equal the compile");
+
     // The re-derivation: Magento's order.
     let list = rederive_primary_first(root);
     let entry = entry_of(&list, "scope_reset");

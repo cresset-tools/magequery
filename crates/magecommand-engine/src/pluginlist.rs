@@ -1356,6 +1356,20 @@ impl ScopeOrderPluginLists {
     /// when the root cannot be opened or the files cannot be written.
     pub fn derive(root: &std::path::Path) -> Option<Self> {
         let dir = tempfile::tempdir().ok()?;
+        // Compile what `di compile` compiles: it clears `generated/` first. At
+        // verify time `generated/code` usually holds another compile (the
+        // archive) or stale artifacts, and the class loader reads it directly,
+        // so compile a view of the checkout without it: every other top-level
+        // entry symlinked, `generated/` empty.
+        let view = tempfile::tempdir().ok()?;
+        let root = checkout_without_generated(root, view.path())?;
+        let root = root.as_path();
+        // Reproduction mode scans the frozen archive `_code`, as `di compile` does.
+        let generated_code = if root.join("generated/_code").is_dir() {
+            root.join("generated/_code")
+        } else {
+            root.join("generated/code")
+        };
         for (order, sub) in [
             (PluginScopeOrder::PrimaryFirst, PRIMARY_FIRST_DIR),
             (PluginScopeOrder::ModulesFirst, MODULES_FIRST_DIR),
@@ -1363,7 +1377,7 @@ impl ScopeOrderPluginLists {
             let mut opts = magequery_core::OpenOptions::default();
             opts.plugin_scope_order = Some(order);
             let magento = Magento::open_with_options(root, &opts).ok()?;
-            let mut defs = Definitions::scan(&magento, root, &root.join("generated/code"));
+            let mut defs = Definitions::scan(&magento, root, &generated_code);
             let outputs = crate::build::compute_outputs(&magento, &mut defs, root);
             let out = dir.path().join(sub);
             std::fs::create_dir_all(&out).ok()?;
@@ -1381,4 +1395,30 @@ impl ScopeOrderPluginLists {
     pub fn path(&self) -> &std::path::Path {
         self.dir.path()
     }
+}
+
+/// `view/checkout`: a symlink to every top-level entry of `root` except
+/// `generated`, plus a `generated/` holding only the frozen `_code` when there
+/// is one. `None` where symlinks cannot be made.
+fn checkout_without_generated(root: &std::path::Path, view: &std::path::Path) -> Option<std::path::PathBuf> {
+    let checkout = view.join("checkout");
+    std::fs::create_dir_all(checkout.join("generated")).ok()?;
+    for entry in std::fs::read_dir(root).ok()? {
+        let entry = entry.ok()?;
+        if entry.file_name() == "generated" {
+            continue;
+        }
+        let target = std::fs::canonicalize(entry.path()).ok()?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, checkout.join(entry.file_name())).ok()?;
+        #[cfg(not(unix))]
+        return None;
+    }
+    let frozen = root.join("generated/_code");
+    if frozen.is_dir() {
+        let target = std::fs::canonicalize(&frozen).ok()?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, checkout.join("generated/_code")).ok()?;
+    }
+    Some(checkout)
 }
