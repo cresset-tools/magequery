@@ -1333,39 +1333,51 @@ pub fn plugin_classes_on(magento: &Magento, types: &HashSet<String>) -> Vec<Stri
     out
 }
 
-/// The plugin lists a compile of `root` writes, re-derived reading `primary`
-/// before module `global` — the order Magento Open Source's
-/// `setup:di:compile` writes them in — under their usual `metadata/…` paths in
-/// a temporary directory. `di verify` compares an archive against these to
-/// set that order apart from a real difference; magecommand never ships them,
-/// because the runtime never loads those files (magento/magento2#40407).
-pub struct PrimaryFirstPluginLists {
+/// The plugin lists a compile of `root` writes, re-derived in both scope
+/// orders, flat by file name, in a temporary directory: [`PRIMARY_FIRST_DIR`]
+/// reading `primary` before module `global` — the order Magento Open
+/// Source's `setup:di:compile` writes them in — and [`MODULES_FIRST_DIR`] in
+/// magecommand's own order. `di verify` explains a renamed pair only when the
+/// archive side matches the first AND the output side the second, so a scope
+/// order difference is set apart without excusing a wrong output. magecommand
+/// never ships the primary-first lists: the runtime never loads those files
+/// (magento/magento2#40407).
+pub struct ScopeOrderPluginLists {
     dir: tempfile::TempDir,
 }
 
-impl PrimaryFirstPluginLists {
-    /// Run the compile with [`PluginScopeOrder::PrimaryFirst`] and keep only
-    /// its plugin lists. `None` when the root cannot be opened or the files
-    /// cannot be written.
+/// Subdirectory of [`ScopeOrderPluginLists::path`] holding the primary-first lists.
+pub const PRIMARY_FIRST_DIR: &str = "primary-first";
+/// Subdirectory of [`ScopeOrderPluginLists::path`] holding the modules-first lists.
+pub const MODULES_FIRST_DIR: &str = "modules-first";
+
+impl ScopeOrderPluginLists {
+    /// Run the compile once per order and keep only its plugin lists. `None`
+    /// when the root cannot be opened or the files cannot be written.
     pub fn derive(root: &std::path::Path) -> Option<Self> {
-        let mut opts = magequery_core::OpenOptions::default();
-        opts.plugin_scope_order = Some(PluginScopeOrder::PrimaryFirst);
-        let magento = Magento::open_with_options(root, &opts).ok()?;
-        let mut defs = Definitions::scan(&magento, root, &root.join("generated/code"));
-        let outputs = crate::build::compute_outputs(&magento, &mut defs, root);
         let dir = tempfile::tempdir().ok()?;
-        for (name, content) in &outputs.files {
-            if !name.ends_with("plugin-list.php") {
-                continue;
+        for (order, sub) in [
+            (PluginScopeOrder::PrimaryFirst, PRIMARY_FIRST_DIR),
+            (PluginScopeOrder::ModulesFirst, MODULES_FIRST_DIR),
+        ] {
+            let mut opts = magequery_core::OpenOptions::default();
+            opts.plugin_scope_order = Some(order);
+            let magento = Magento::open_with_options(root, &opts).ok()?;
+            let mut defs = Definitions::scan(&magento, root, &root.join("generated/code"));
+            let outputs = crate::build::compute_outputs(&magento, &mut defs, root);
+            let out = dir.path().join(sub);
+            std::fs::create_dir_all(&out).ok()?;
+            for (name, content) in &outputs.files {
+                let Some(file) = std::path::Path::new(name).file_name() else { continue };
+                if file.to_str().is_some_and(|f| f.ends_with("plugin-list.php")) {
+                    std::fs::write(out.join(file), content).ok()?;
+                }
             }
-            let path = dir.path().join(name);
-            std::fs::create_dir_all(path.parent()?).ok()?;
-            std::fs::write(&path, content).ok()?;
         }
-        Some(PrimaryFirstPluginLists { dir })
+        Some(ScopeOrderPluginLists { dir })
     }
 
-    /// The directory the lists were written under.
+    /// The directory holding [`PRIMARY_FIRST_DIR`] and [`MODULES_FIRST_DIR`].
     pub fn path(&self) -> &std::path::Path {
         self.dir.path()
     }

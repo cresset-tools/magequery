@@ -370,9 +370,9 @@ pub struct ClassifyCtx<'a> {
     /// spellings are two files, and a case mismatch is a real difference — the
     /// autoloader asks for one exact spelling.
     pub case_insensitive_fs: bool,
-    /// A directory holding the output's plugin lists re-derived reading
-    /// `primary` before module `global` (same relative paths as the output),
-    /// when the checkout's own `setup:di:compile` writes them that way. Asked
+    /// A directory holding this checkout's plugin lists re-derived in both
+    /// scope orders (`pluginlist::ScopeOrderPluginLists`), when its own
+    /// `setup:di:compile` reads `primary` before module `global`. Asked
     /// for only when a renamed plugin-list pair differs in content — building
     /// it is a compile. `None` everywhere else. See
     /// [`KnownKind::PluginListPrimaryFirst`].
@@ -917,8 +917,19 @@ fn plugin_list_primary_first(renamed_changed: &mut Vec<RenamedChange>, ctx: &Cla
     let dir = (ctx.primary_first_plugin_lists?)()?;
     let mut items: Vec<String> = Vec::new();
     renamed_changed.retain(|r| {
-        let rederived = dir.join(&r.output);
-        if rederived.is_file() && pair_is_equivalent(&ctx.archive.join(&r.archive), &rederived, ctx.strict_ordering) {
+        // Flat by file name: the trees may be whole `generated/` dirs or the
+        // `metadata/` dirs themselves.
+        let Some(file) = Path::new(&r.output).file_name() else { return true };
+        let primary_first = dir.join(crate::pluginlist::PRIMARY_FIRST_DIR).join(file);
+        let modules_first = dir.join(crate::pluginlist::MODULES_FIRST_DIR).join(file);
+        // Both sides: the archive is Magento's order, AND the output is what
+        // magecommand compiles from this checkout — or a wrong output would
+        // hide behind a correct archive.
+        let explained = primary_first.is_file()
+            && modules_first.is_file()
+            && pair_is_equivalent(&ctx.archive.join(&r.archive), &primary_first, ctx.strict_ordering)
+            && pair_is_equivalent(&ctx.output.join(&r.output), &modules_first, ctx.strict_ordering);
+        if explained {
             items.push(format!("{}  ->  {}", r.archive, r.output));
             false
         } else {
@@ -934,8 +945,8 @@ fn plugin_list_primary_first(renamed_changed: &mut Vec<RenamedChange>, ctx: &Cla
         explanation: "The archive's generator (Magento Open Source) reads `app/etc/di.xml` before the \
 modules' `di.xml`; magecommand, like the runtime, reads the modules first. On a type with plugins in \
 both, that changes which declaration wins and the order of plugins tied on sortOrder. Each archive \
-file is identical to magecommand's own list re-derived in the archive's order, so nothing else \
-differs. Magento never loads these archive files — their cache ids do not match the ones its \
+file is identical to magecommand's own list re-derived in the archive's order, and each output \
+file to the list magecommand compiles from this checkout, so nothing else differs. Magento never loads these archive files — their cache ids do not match the ones its \
 runtime asks for (magento/magento2#40407) — and rebuilds the lists in magecommand's order."
             .to_owned(),
         items,
@@ -2681,31 +2692,52 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// A renamed pair whose archive side matches the output's list re-derived
-    /// reading `primary` first is explained; one that does not stays a renamed
-    /// change. Without a re-derivation (any other platform) nothing changes.
-    /// Not run on Windows: plugin-list names contain `|` (see above).
+    /// A renamed pair is explained only when the archive side matches the list
+    /// re-derived reading `primary` first AND the output side matches the list
+    /// magecommand compiles (modules first). A wrong output behind a correct
+    /// archive, or an archive the scope order does not account for, stays a
+    /// renamed change. Without a re-derivation (any other platform) nothing
+    /// changes. Not run on Windows: plugin-list names contain `|` (see above).
     #[cfg(not(windows))]
     #[test]
-    fn claims_a_renamed_plugin_list_pair_only_when_primary_first_reproduces_it() {
+    fn claims_a_renamed_plugin_list_pair_only_when_both_orders_reproduce_it() {
         let disabled = HashSet::new();
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("trees");
         let rederived = tmp.path().join("rederived");
-        fs::create_dir_all(&dir).unwrap();
-        fs::create_dir_all(&rederived).unwrap();
-        // Read primary first, the archive has app/etc's plugin outside the around one.
-        fs::write(dir.join("primary|global|plugin-list.php"), b"primary-first").unwrap();
-        fs::write(dir.join("global|primary|plugin-list.php"), b"modules-first").unwrap();
-        fs::write(rederived.join("global|primary|plugin-list.php"), b"primary-first").unwrap();
-        // A real content difference the scope order does not account for.
-        fs::write(dir.join("primary|global|crontab|plugin-list.php"), b"baseline+overlay").unwrap();
-        fs::write(dir.join("crontab|global|primary|plugin-list.php"), b"overlay").unwrap();
-        fs::write(rederived.join("crontab|global|primary|plugin-list.php"), b"overlay, primary first").unwrap();
+        let pf = rederived.join(crate::pluginlist::PRIMARY_FIRST_DIR);
+        let mf = rederived.join(crate::pluginlist::MODULES_FIRST_DIR);
+        for d in [dir.join("metadata"), pf.clone(), mf.clone()] {
+            fs::create_dir_all(d).unwrap();
+        }
+        // Only the scope order differs. The trees are whole `generated/` dirs
+        // here (a `metadata/` prefix); the re-derivation is flat by file name.
+        fs::write(dir.join("metadata/primary|global|plugin-list.php"), b"global, primary first").unwrap();
+        fs::write(dir.join("metadata/global|primary|plugin-list.php"), b"global, modules first").unwrap();
+        fs::write(pf.join("global|primary|plugin-list.php"), b"global, primary first").unwrap();
+        fs::write(mf.join("global|primary|plugin-list.php"), b"global, modules first").unwrap();
+        // The archive is Magento's order, but the output is truncated.
+        fs::write(dir.join("metadata/primary|global|frontend|plugin-list.php"), b"frontend, primary first").unwrap();
+        fs::write(dir.join("metadata/frontend|global|primary|plugin-list.php"), b"truncated").unwrap();
+        fs::write(pf.join("frontend|global|primary|plugin-list.php"), b"frontend, primary first").unwrap();
+        fs::write(mf.join("frontend|global|primary|plugin-list.php"), b"frontend, modules first").unwrap();
+        // The archive differs in a way the scope order does not account for.
+        fs::write(dir.join("metadata/primary|global|crontab|plugin-list.php"), b"baseline+overlay").unwrap();
+        fs::write(dir.join("metadata/crontab|global|primary|plugin-list.php"), b"crontab, modules first").unwrap();
+        fs::write(pf.join("crontab|global|primary|plugin-list.php"), b"crontab, primary first").unwrap();
+        fs::write(mf.join("crontab|global|primary|plugin-list.php"), b"crontab, modules first").unwrap();
 
         let r = report(
-            &["primary|global|plugin-list.php", "primary|global|crontab|plugin-list.php"],
-            &["global|primary|plugin-list.php", "crontab|global|primary|plugin-list.php"],
+            &[
+                "metadata/primary|global|plugin-list.php",
+                "metadata/primary|global|frontend|plugin-list.php",
+                "metadata/primary|global|crontab|plugin-list.php",
+            ],
+            &[
+                "metadata/global|primary|plugin-list.php",
+                "metadata/frontend|global|primary|plugin-list.php",
+                "metadata/crontab|global|primary|plugin-list.php",
+            ],
             &[],
         );
         let asked = std::cell::Cell::new(0);
@@ -2719,22 +2751,28 @@ mod tests {
         );
 
         let group = c.known.iter().find(|g| g.kind == KnownKind::PluginListPrimaryFirst).unwrap();
-        assert_eq!(group.items, vec!["primary|global|plugin-list.php  ->  global|primary|plugin-list.php"]);
-        assert!(group.verified);
         assert_eq!(
-            c.renamed_changed,
-            vec![RenamedChange {
-                archive: "primary|global|crontab|plugin-list.php".to_string(),
-                output: "crontab|global|primary|plugin-list.php".to_string(),
-            }]
+            group.items,
+            vec!["metadata/primary|global|plugin-list.php  ->  metadata/global|primary|plugin-list.php"]
         );
-        assert_eq!(c.unexplained_count(), 1);
+        assert!(group.verified);
+        let mut left: Vec<&str> = c.renamed_changed.iter().map(|r| r.output.as_str()).collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "metadata/crontab|global|primary|plugin-list.php",
+                "metadata/frontend|global|primary|plugin-list.php",
+            ],
+            "a truncated output and an unaccounted archive both stay unexplained"
+        );
+        assert_eq!(c.unexplained_count(), 2);
         assert_eq!(asked.get(), 1);
 
-        // No re-derivation: both pairs stay renamed changes.
+        // No re-derivation: every pair stays a renamed change.
         let c = classify(&r, &ctx(&disabled, &dir));
         assert!(c.known.iter().all(|g| g.kind != KnownKind::PluginListPrimaryFirst));
-        assert_eq!(c.renamed_changed.len(), 2);
+        assert_eq!(c.renamed_changed.len(), 3);
     }
 
     // Entries that merely sit in another order must not be reported as the

@@ -416,7 +416,7 @@ last-wins is deterministic.
     only for `di verify`: `PluginScopeOrder` (in `model/wiring.rs`) names the two,
     `Magento::installed_plugin_scope_order` reads the installed generator,
     `OpenOptions::plugin_scope_order` (default `ModulesFirst`) switches the merge, and
-    `pluginlist::PrimaryFirstPluginLists` re-derives the lists for the
+    `pluginlist::ScopeOrderPluginLists` re-derives the lists in both orders for the
     `PluginListPrimaryFirst` classification. `plugin_read_rank` is the single definition
     of the rank, shared by the merge and by the emitter's field/key ordering — the two
     disagreeing was the bug. Pinned by `magecommand-engine/tests/plugin_scope_reads.rs`.

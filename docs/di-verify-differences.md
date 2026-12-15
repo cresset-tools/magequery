@@ -157,9 +157,11 @@ archive's order describes no behaviour.
 
 The pair is claimed only when it is exactly that. When the checkout's generator is
 Magento Open Source's (its `write()` tests `in_array($scope, …)`), `di verify`
-re-derives magecommand's plugin lists reading `primary` first, and claims each pair
-whose archive side is equivalent to the re-derived file. Any other content difference
-keeps the pair unexplained. The re-derivation is a compile, so it runs only when a
+re-derives magecommand's plugin lists from the checkout in both orders, and claims a
+pair only when the archive side is equivalent to the primary-first list AND the output
+side to the modules-first one. A wrong output — truncated, stale, from another
+checkout — fails even next to a correct archive, and any other content difference
+keeps the pair unexplained. The re-derivation is two compiles, so it runs only when a
 renamed pair differs.
 
 ## Disabled-module artifacts

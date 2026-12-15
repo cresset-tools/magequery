@@ -2685,7 +2685,7 @@ fn compare(
         .as_ref()
         .filter(|m| m.installed_plugin_scope_order() == magequery_core::PluginScopeOrder::PrimaryFirst)
         .map(|m| m.root().to_path_buf());
-    let primary_first_lists: std::sync::OnceLock<Option<magecommand_engine::pluginlist::PrimaryFirstPluginLists>> =
+    let primary_first_lists: std::sync::OnceLock<Option<magecommand_engine::pluginlist::ScopeOrderPluginLists>> =
         std::sync::OnceLock::new();
     let primary_first = || {
         primary_first_lists
@@ -2699,7 +2699,7 @@ fn compare(
                         )
                     );
                 }
-                magecommand_engine::pluginlist::PrimaryFirstPluginLists::derive(root)
+                magecommand_engine::pluginlist::ScopeOrderPluginLists::derive(root)
             })
             .as_ref()
             .map(|lists| lists.path())

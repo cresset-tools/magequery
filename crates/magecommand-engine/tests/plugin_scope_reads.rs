@@ -33,7 +33,7 @@ use std::path::Path;
 
 use magecommand_engine::build::compute_outputs;
 use magecommand_engine::definitions::Definitions;
-use magecommand_engine::pluginlist::PrimaryFirstPluginLists;
+use magecommand_engine::pluginlist::ScopeOrderPluginLists;
 use magequery_core::{Magento, PluginScopeOrder};
 
 /// Write one file, creating parents.
@@ -272,8 +272,8 @@ fn splice_scope_pair(root: &Path) {
 /// verify` does for a Magento Open Source archive.
 #[cfg(not(windows))]
 fn rederive_primary_first(root: &Path) -> String {
-    let lists = PrimaryFirstPluginLists::derive(root).expect("re-derive the plugin lists");
-    std::fs::read_to_string(lists.path().join("metadata/global|primary|plugin-list.php")).expect("global list")
+    let lists = ScopeOrderPluginLists::derive(root).expect("re-derive the plugin lists");
+    std::fs::read_to_string(lists.path().join("primary-first/global|primary|plugin-list.php")).expect("global list")
 }
 
 /// On Magento Open Source, magecommand still COMPILES modules-first — the
