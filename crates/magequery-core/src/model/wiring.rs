@@ -439,25 +439,74 @@ pub struct PluginDecl {
     pub source: Source,
 }
 
-/// The order `PluginListGenerator` reads config scopes for one plugin list,
-/// as a rank over our config layers (0 primary, 1 module global, 2 area).
+/// Which of the `primary` (`app/etc/di.xml`) and module `global` scopes a
+/// plugin list reads first. The later read wins a plugin both declare, and a
+/// plugin only the later read declares is appended after the earlier read's,
+/// which decides the execution order of plugins that tie on `sortOrder`.
 ///
-/// It reads module `global` FIRST, then `primary`, then the area overlay —
-/// the reverse of the ObjectManager config, which merges primary first and
-/// lets a module override it. `write()` moves the scope being compiled to the
-/// END of `scopePriorityScheme` and is called with `primary`, not `global`, so
-/// the scheme becomes `[global, primary]` and the area is appended after.
-/// Proved on a real install: a plugin declared in both `app/etc/di.xml` and a
-/// module's `etc/di.xml` resolves to `app/etc`'s `type` and `sortOrder`.
+/// Both orders occur, depending on the reader:
+///
+/// - `PluginList::_loadScopedData()` (the runtime) moves the scope it loads to
+///   the END of `scopePriorityScheme` (`[primary, global]` in `app/etc/di.xml`).
+///   A `primary`-scope load therefore reads `[global, primary]`. Mage-OS 3.0
+///   ported that move into `PluginListGenerator::write()` and compiles
+///   `primary` as a scope of its own first, so its `setup:di:compile` also
+///   reads module `global` first.
+/// - Magento Open Source / Adobe Commerce `PluginListGenerator::write()` (and
+///   Mage-OS's before 3.0) only APPENDS a scope it does not have yet, and the
+///   setup operation drops `primary` from the scopes it compiles, so every
+///   compiled list reads `[primary, global]`: `primary` first, and a module
+///   overrides it. Verified against a 2.4.9 `setup:di:compile`. Those files
+///   are never loaded: their cache ids do not match the ones the runtime asks
+///   for (magento/magento2#40407), so the runtime rebuilds the lists itself,
+///   module `global` first. magecommand therefore always compiles
+///   `ModulesFirst`; `PrimaryFirst` only re-derives Magento's files, so
+///   `di verify` can tell that difference apart from a real one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize)]
+#[non_exhaustive]
+pub enum PluginScopeOrder {
+    /// Module `global` first, then `primary`: the plugin lists the runtime
+    /// loads, on every platform, and Mage-OS 3.0+'s `setup:di:compile`.
+    #[default]
+    ModulesFirst,
+    /// `primary` first, then module `global`: the files Magento Open Source /
+    /// Adobe Commerce `setup:di:compile` writes and its runtime never loads.
+    PrimaryFirst,
+}
+
+impl PluginScopeOrder {
+    /// The class whose `write()` decides the order a compile reads scopes in.
+    pub const GENERATOR_CLASS: &'static str = "Magento\\Framework\\Interception\\PluginListGenerator";
+
+    /// The order a `PluginListGenerator` source compiles plugin lists in.
+    /// Magento's `write()` only appends a scope the scheme lacks (`in_array`,
+    /// 2.4.4 through 2.4.9, and Mage-OS before 3.0); Mage-OS 3.0+ moves the
+    /// scope being compiled to the end (`array_search` + `unset`, as
+    /// `PluginList` does). A source that shows neither keeps the default.
+    pub fn of_generator_source(src: &str) -> Self {
+        if src.contains("in_array($scope, $this->scopePriorityScheme") {
+            PluginScopeOrder::PrimaryFirst
+        } else {
+            PluginScopeOrder::ModulesFirst
+        }
+    }
+}
+
+/// The order a plugin list reads config scopes, as a rank over our config
+/// layers (0 primary, 1 module global, 2 area overlay). The area overlay is
+/// always read last; see [`PluginScopeOrder`] for the other two.
 ///
 /// Used by the merge (so the winning scope wins) and by the emitter (so field
 /// and key order match the read order) — one definition, because the two
 /// disagreeing was the bug.
-pub fn plugin_read_rank(layer: u8) -> u8 {
-    match layer {
-        0 => 1, // primary: read second
-        1 => 0, // module global: read first
-        _ => 2, // area overlay: read last
+pub fn plugin_read_rank(layer: u8, order: PluginScopeOrder) -> u8 {
+    match (layer, order) {
+        (0, PluginScopeOrder::ModulesFirst) => 1,
+        (0, PluginScopeOrder::PrimaryFirst) => 0,
+        (1, PluginScopeOrder::ModulesFirst) => 0,
+        (1, PluginScopeOrder::PrimaryFirst) => 1,
+        _ => 2,
     }
 }
 
@@ -539,6 +588,9 @@ pub struct DiExport {
     pub shared: Vec<TypeSharedDecl>,
     /// Node first-mention positions per layer, sorted by name.
     pub node_positions: Vec<TypeNodePosition>,
+    /// The scope read order the plugins were merged in; an emitter orders
+    /// plugin-list keys the same way.
+    pub plugin_scope_order: PluginScopeOrder,
 }
 
 /// drives ObjectManager's argument-merge ordering).
@@ -549,4 +601,32 @@ pub struct ObjectRef {
     pub class: ClassName,
     pub shared: Option<bool>,
     pub sort_order: Option<i32>,
+}
+
+#[cfg(test)]
+mod plugin_scope_order_tests {
+    use super::*;
+
+    #[test]
+    fn the_generator_source_decides_the_order() {
+        // Magento Open Source 2.4.4 – 2.4.9 (and Mage-OS before 3.0).
+        let appends = "if (false === in_array($scope, $this->scopePriorityScheme, true)) {\n\
+                       $this->scopePriorityScheme[] = $scope;\n}";
+        assert_eq!(PluginScopeOrder::of_generator_source(appends), PluginScopeOrder::PrimaryFirst);
+        // Mage-OS 3.0+.
+        let moves = "$index = array_search($scope, $this->scopePriorityScheme, true);\n\
+                     if ($index !== false) {\n    unset($this->scopePriorityScheme[$index]);\n}";
+        assert_eq!(PluginScopeOrder::of_generator_source(moves), PluginScopeOrder::ModulesFirst);
+        // Neither: keep the default.
+        assert_eq!(PluginScopeOrder::of_generator_source("<?php\n"), PluginScopeOrder::ModulesFirst);
+    }
+
+    #[test]
+    fn the_area_overlay_is_read_last_either_way() {
+        for order in [PluginScopeOrder::ModulesFirst, PluginScopeOrder::PrimaryFirst] {
+            assert_eq!(plugin_read_rank(2, order), 2);
+        }
+        assert!(plugin_read_rank(1, PluginScopeOrder::ModulesFirst) < plugin_read_rank(0, PluginScopeOrder::ModulesFirst));
+        assert!(plugin_read_rank(0, PluginScopeOrder::PrimaryFirst) < plugin_read_rank(1, PluginScopeOrder::PrimaryFirst));
+    }
 }

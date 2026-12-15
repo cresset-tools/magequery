@@ -2677,6 +2677,33 @@ fn compare(
     );
     let setup_area_config =
         magecommand_engine::setup_area_config_types(&report, archive, output, magento.as_ref());
+    // Magento Open Source's compile writes its plugin lists reading `primary`
+    // first; magecommand, like the runtime that rebuilds them, reads modules
+    // first. Re-derive the lists in Magento's order, but only if the
+    // classifier finds a renamed pair whose content differs — it is a compile.
+    let primary_first_root = magento
+        .as_ref()
+        .filter(|m| m.installed_plugin_scope_order() == magequery_core::PluginScopeOrder::PrimaryFirst)
+        .map(|m| m.root().to_path_buf());
+    let primary_first_lists: std::sync::OnceLock<Option<magecommand_engine::pluginlist::ScopeOrderPluginLists>> =
+        std::sync::OnceLock::new();
+    let primary_first = || {
+        primary_first_lists
+            .get_or_init(|| {
+                let root = primary_first_root.as_deref()?;
+                if !json {
+                    eprintln!(
+                        "{}",
+                        style::stderr::dim(
+                            "note: re-deriving the plugin lists in Magento Open Source's scope order to compare"
+                        )
+                    );
+                }
+                magecommand_engine::pluginlist::ScopeOrderPluginLists::derive(root)
+            })
+            .as_ref()
+            .map(|lists| lists.path())
+    };
     let ctx = magecommand_engine::ClassifyCtx {
         archive,
         output,
@@ -2693,6 +2720,7 @@ fn compare(
         outside_scan_files: &outside_scan_files,
         strict_ordering,
         forbid_runtime_fallback: strict_fallback,
+        primary_first_plugin_lists: if primary_first_root.is_some() { Some(&primary_first) } else { None },
     };
     let classified = magecommand_engine::classify(&report, &ctx);
 
