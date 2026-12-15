@@ -51,6 +51,13 @@ relabelled. See "Releases: commit subjects are the changelog" in CLAUDE.md.
 [8c23d6a55]: https://github.com/cresset-tools/magequery/commit/8c23d6a55
 
 
+## [0.31.2](https://github.com/cresset-tools/magequery/compare/magequery-v0.31.1...magequery-v0.31.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **magecommand:** explain primary-first plugin lists in di verify ([#276](https://github.com/cresset-tools/magequery/issues/276)) ([aca38d1](https://github.com/cresset-tools/magequery/commit/aca38d16bbeb74d0d78917a6db9d8de42a42deb2))
+
 ## [0.31.1](https://github.com/cresset-tools/magequery/compare/magequery-v0.31.0...magequery-v0.31.1) (2026-12-13)
 
 
