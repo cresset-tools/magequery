@@ -62,8 +62,8 @@ pub use error::{Diagnostic, Error, Result, Severity};
 pub use engine::index::OpenOptions;
 pub use ids::{Area, ClassName, ConfigPath, EventName, ModuleName};
 pub use model::{
-    plugin_read_rank, DiExport, DiSummary, ObjectRef, PluginDecl, PluginScopeOrder, PreferenceDecl,
-    TypeArgDecl, TypeNodePosition, TypeSharedDecl, VirtualTypeDecl,
+    plugin_read_rank, DiExport, DiSummary, ObjectRef, PluginDecl, PreferenceDecl, TypeArgDecl,
+    TypeNodePosition, TypeSharedDecl, VirtualTypeDecl,
 };
 pub use model::{
     AclResource, AdminRole, AdminRule, AdminUser, ArgItem, ArgValue, Argument, BaselineEntry, BaselineOutcome, ByArea,
@@ -287,33 +287,10 @@ impl Magento {
                 &self.index.config_dir,
                 &self.index.modules,
                 &self.index.vfs,
-                self.plugin_scope_order(),
                 &mut diagnostics,
             );
             DiBuilt { index, diagnostics, exports: Default::default() }
         })
-    }
-
-    /// The order the merged plugin config reads the `primary` and module
-    /// `global` scopes in: [`OpenOptions::plugin_scope_order`] when set, else
-    /// [`PluginScopeOrder::ModulesFirst`] — the order the plugin lists that
-    /// are actually loaded are built in, on every platform. See
-    /// [`PluginScopeOrder`].
-    pub fn plugin_scope_order(&self) -> PluginScopeOrder {
-        self.index.plugin_scope_order.unwrap_or_default()
-    }
-
-    /// The order the installed `setup:di:compile` writes its plugin lists in,
-    /// read off `Magento\Framework\Interception\PluginListGenerator`;
-    /// [`PluginScopeOrder::ModulesFirst`] when its source is not there. Only a
-    /// comparison against that compile's output needs it: on Magento Open
-    /// Source the runtime never loads those files (magento/magento2#40407).
-    pub fn installed_plugin_scope_order(&self) -> PluginScopeOrder {
-        self.index
-            .resolver
-            .file_for(&ClassName::new(PluginScopeOrder::GENERATOR_CLASS))
-            .and_then(|path| self.index.vfs.read_to_string(&path).ok())
-            .map_or(PluginScopeOrder::ModulesFirst, |src| PluginScopeOrder::of_generator_source(&src))
     }
 
     /// The merged DI config, built (and its diagnostics collected) on first DI query.
@@ -392,7 +369,6 @@ impl Magento {
                 arguments: Vec::new(),
                 shared: Vec::new(),
                 node_positions: Vec::new(),
-                plugin_scope_order: self.di_index().config(Area::Global).plugin_scope_order,
             },
         }
     }
@@ -414,8 +390,8 @@ impl Magento {
     /// OWN overlay files only (no global base) — the per-scope config the
     /// compiled plugin lists read for a custom area.
     pub fn di_export_custom_area_overlay(&self, code: &str) -> DiExport {
-        let base = engine::di::AreaConfig::with_order(self.di_index().config(Area::Global).plugin_scope_order);
-        engine::di::merge_custom_area(&self.index.modules, code, base).export(Area::Global)
+        engine::di::merge_custom_area(&self.index.modules, code, engine::di::AreaConfig::default())
+            .export(Area::Global)
     }
 
     /// Non-fatal problems found while indexing. Includes di.xml parse problems once the DI
@@ -512,14 +488,6 @@ impl Magento {
     /// non-clean result usually means `bin/magento setup:upgrade` was not run.
     pub fn module_check(&self) -> &ModuleCheck {
         &self.index.check
-    }
-
-    /// Why `vendor/composer/installed.json` could not be read, if it could not. The
-    /// index then falls back to scanning `vendor/` for modules and knows none of the
-    /// composer autoload maps or library paths, so class lookups into vendor
-    /// libraries (`Magento\Framework\…` included) fail.
-    pub fn composer_error(&self) -> Option<&str> {
-        self.index.composer_error.as_deref()
     }
 
     /// Setup patches: every `Setup/Patch/Data|Schema` class of the enabled modules (the

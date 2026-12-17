@@ -21,13 +21,9 @@
 //! When this cannot tell whether a class exists, it counts it as existing: a
 //! refusal Magento would not make breaks a build that works.
 //!
-//! The two preference checks arrived in Magento 2.4.8; 2.4.7 and earlier copy
-//! any preference into the area file unchecked. So each is made only when the
-//! checkout's own `Compiler\Config\Reader` carries its message, read off
-//! `setup/` the way [`crate::lazytypes`] reads the lazy pass. A store whose
-//! `setup/` is missing, or a compile given `--target-platform` (every platform
-//! named there is 2.4.8 or later), gets both. The plugin check is older than
-//! 2.4.4 and is always made.
+//! One kind is not Magento's: [`RejectionKind::CompilePlugin`], module code
+//! that runs inside the compile, which [`crate::compilehooks`] reports here so
+//! every caller that stops on a rejection stops on it too.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -62,6 +58,10 @@ pub enum RejectionKind {
     /// `<plugin type>` that is not a class; `via` is the virtual type the
     /// plugin names, when it names one.
     PluginClassMissing { class: String, plugin: String, target: String, via: Option<String> },
+    /// NOT a refusal of Magento's: a plugin (`plugin` is its name) or
+    /// preference (`plugin` is `None`) on a class of `setup:di:compile`
+    /// itself, which this compile does not support ([`crate::compilehooks`]).
+    CompilePlugin { class: String, plugin: Option<String>, target: String },
 }
 
 impl Rejection {
@@ -86,7 +86,14 @@ impl RejectionKind {
             RejectionKind::PreferenceMissing { .. } => "preference-missing",
             RejectionKind::PreferenceNotCompiled { .. } => "preference-not-compiled",
             RejectionKind::PluginClassMissing { .. } => "plugin-class-missing",
+            RejectionKind::CompilePlugin { .. } => "compile-plugin",
         }
+    }
+
+    /// Whether `setup:di:compile` refuses this too; false for what only this
+    /// compile cannot do.
+    pub fn refused_by_magento(&self) -> bool {
+        !matches!(self, RejectionKind::CompilePlugin { .. })
     }
 }
 
@@ -124,6 +131,18 @@ impl fmt::Display for RejectionKind {
                     write!(f, ", through virtual type {via}")?;
                 }
                 write!(f, ")")?;
+            }
+            RejectionKind::CompilePlugin { class, plugin, target } => {
+                match plugin {
+                    Some(name) => write!(f, "plugin {class} (\"{name}\") on {target}")?,
+                    None => write!(f, "preference {class} for {target}")?,
+                }
+                write!(
+                    f,
+                    " extends setup:di:compile, which is unsupported and not recommended: \
+                     magecommand runs no module code during the compile, so whatever it \
+                     generates would be missing"
+                )?;
             }
         }
         Ok(())
@@ -181,34 +200,6 @@ fn kind_exists(kind: ClassKind) -> Exists {
     }
 }
 
-/// Which preference checks the targeted `setup:di:compile` makes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PreferenceChecks {
-    /// "…but the latter does not exist."
-    missing: bool,
-    /// "…has not been included in dependency injection compilation."
-    not_compiled: bool,
-}
-
-impl PreferenceChecks {
-    const ALL: PreferenceChecks = PreferenceChecks { missing: true, not_compiled: true };
-
-    fn detect(root: &Path, target: &crate::lazytypes::Target) -> Self {
-        if target.platform.is_some() {
-            return Self::ALL;
-        }
-        let reader = crate::lazytypes::compiler_dir(root)
-            .and_then(|dir| std::fs::read_to_string(dir.join("Config/Reader.php")).ok());
-        match reader {
-            Some(src) => PreferenceChecks {
-                missing: src.contains("but the latter does not exist"),
-                not_compiled: src.contains("has not been included in dependency injection compilation"),
-            },
-            None => Self::ALL,
-        }
-    }
-}
-
 /// Follow `map` from `name` to its end, as `ObjectManager\Config` does; stops
 /// at a cycle (which Magento reports on its own). Returns every hop.
 fn chain<'a>(map: &HashMap<&'a str, &'a str>, name: &'a str) -> Vec<&'a str> {
@@ -226,13 +217,7 @@ fn chain<'a>(map: &HashMap<&'a str, &'a str>, name: &'a str) -> Vec<&'a str> {
 /// Everything `setup:di:compile` would refuse in `magento`'s configuration,
 /// over the compile's final class universe `defs` (generated classes folded
 /// in, so a preference for a factory finds it).
-pub fn check(
-    magento: &Magento,
-    defs: &Definitions,
-    root: &Path,
-    target: &crate::lazytypes::Target,
-) -> Vec<Rejection> {
-    let checks = PreferenceChecks::detect(root, target);
+pub fn check(magento: &Magento, defs: &Definitions, root: &Path) -> Vec<Rejection> {
     let lookup = Lookup { magento, defs, classmap: crate::definitions::composer_classmap(root) };
     let scanned: HashSet<String> = defs.scanned.iter().map(|n| n.to_ascii_lowercase()).collect();
 
@@ -265,7 +250,7 @@ pub fn check(
         let virtual_types: HashMap<&str, &str> =
             export.virtual_types.iter().map(|v| (v.name.as_str(), v.base.as_str())).collect();
 
-        for decl in export.preferences.iter().filter(|_| checks.missing || checks.not_compiled) {
+        for decl in &export.preferences {
             let hops = chain(&preferences, decl.for_type.as_str());
             // Attributed to the declaration that names the end, once.
             let end = hops[hops.len() - 1];
@@ -277,7 +262,6 @@ pub fn check(
             }
             let (for_type, preference) = (decl.for_type.as_str().to_owned(), end.to_owned());
             match lookup.class_exists(end) {
-                Exists::No | Exists::NotAClass(_) if !checks.missing => {}
                 Exists::No => record(
                     RejectionKind::PreferenceMissing { for_type, preference, not_a_class: None },
                     &decl.source,
@@ -288,7 +272,6 @@ pub fn check(
                     &decl.source,
                     area,
                 ),
-                Exists::Yes if !checks.not_compiled => {}
                 Exists::Yes => {
                     let lower = end.to_ascii_lowercase();
                     let outside = defs.get(end).is_none_or(|r| r.meta.kind == ClassKind::Class)
@@ -343,7 +326,7 @@ pub fn check(
         .collect()
 }
 
-fn relative(file: &Path, root: &Path) -> String {
+pub(crate) fn relative(file: &Path, root: &Path) -> String {
     file.strip_prefix(root).unwrap_or(file).to_string_lossy().replace('\\', "/")
 }
 
