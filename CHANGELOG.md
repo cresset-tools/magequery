@@ -51,6 +51,13 @@ relabelled. See "Releases: commit subjects are the changelog" in CLAUDE.md.
 [8c23d6a55]: https://github.com/cresset-tools/magequery/commit/8c23d6a55
 
 
+## [0.31.3](https://github.com/cresset-tools/magequery/compare/magequery-v0.31.2...magequery-v0.31.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **magequery:** only refuse preferences the store's Magento checks ([eff3559](https://github.com/cresset-tools/magequery/commit/eff3559993f57b3fac7326af77f99ac4087f9f31))
+
 ## [0.31.2](https://github.com/cresset-tools/magequery/compare/magequery-v0.31.1...magequery-v0.31.2) (2026-12-15)
 
 
