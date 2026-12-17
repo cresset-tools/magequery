@@ -13,6 +13,9 @@
 //! - `Interception\PluginListGenerator`: every plugin that is not disabled,
 //!   with a virtual type taken to its class, must exist.
 //!
+//! The preference checks arrived in 2.4.8; earlier releases make only the
+//! plugin check, and `di compile` reads which off the checkout's `Reader`.
+//!
 //! Everything else that names a missing class compiles, checked against
 //! Mage-OS 3.1 (Magento 2.4.9): a preference FOR one, a `<type>` of one, a
 //! virtual type of one, even when a preference points at that virtual type,
@@ -61,6 +64,14 @@ impl Fixture {
         let path = self.0.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
+    }
+
+    /// The checkout's `Compiler\Config\Reader`, as `setup/` ships it.
+    fn reader(&self, body: &str) {
+        self.write(
+            "setup/src/Magento/Setup/Module/Di/Compiler/Config/Reader.php",
+            &format!("<?php\nnamespace Magento\\Setup\\Module\\Di\\Compiler\\Config;\n\nclass Reader\n{{\n{body}}}\n"),
+        );
     }
 
     fn compile(&self, extra: &[&str]) -> Output {
@@ -174,6 +185,55 @@ fn a_preference_for_a_class_outside_the_compile_is_refused() {
     fx.refused(&[
         r#"Preference declared for "Acme\Probe\Model\ApiInterface" as "Acme\Lib\Outside", but the latter has not been included in dependency injection compilation."#,
     ]);
+}
+
+/// What `generateCachePerScope` throws in 2.4.8 and later.
+const READER_2_4_8: &str = "    // 'Preference declared for \"%instanceName\" as \"%preference\", but the latter does not exist.'\n    \
+     // ' has not been included in dependency injection compilation.'\n";
+/// 2.4.7's: no check at all.
+const READER_2_4_7: &str = "    // $config['preferences'][$instanceName] = $preference;\n";
+
+#[test]
+fn magento_2_4_7_compiles_a_preference_it_does_not_check() {
+    let missing = Fixture::new(
+        "mq-reject-247-missing",
+        r#"<preference for="Acme\Probe\Model\ApiInterface" type="Acme\Probe\Model\Gone"/>"#,
+    );
+    missing.reader(READER_2_4_7);
+    missing.accepted();
+
+    let unscanned = Fixture::new(
+        "mq-reject-247-unscanned",
+        r#"<preference for="Acme\Probe\Model\ApiInterface" type="Acme\Lib\Outside"/>"#,
+    );
+    unscanned.reader(READER_2_4_7);
+    unscanned.write("vendor/acme/lib/src/Outside.php", "<?php\nnamespace Acme\\Lib;\n\nclass Outside\n{\n}\n");
+    unscanned.write(
+        "vendor/composer/autoload_classmap.php",
+        "<?php\n\n$vendorDir = dirname(__DIR__);\n\nreturn array(\n    \
+         'Acme\\\\Lib\\\\Outside' => $vendorDir . '/acme/lib/src/Outside.php',\n);\n",
+    );
+    unscanned.accepted();
+}
+
+#[test]
+fn magento_2_4_7_still_refuses_a_missing_plugin() {
+    let fx = Fixture::new(
+        "mq-reject-247-plugin",
+        r#"<type name="Acme\Probe\Model\Real"><plugin name="p" type="Acme\Probe\Plugin\Gone"/></type>"#,
+    );
+    fx.reader(READER_2_4_7);
+    fx.refused(&["Plugin class Acme\\Probe\\Plugin\\Gone doesn't exist"]);
+}
+
+#[test]
+fn magento_2_4_8_refuses_a_preference_for_a_missing_class() {
+    let fx = Fixture::new(
+        "mq-reject-248-missing",
+        r#"<preference for="Acme\Probe\Model\ApiInterface" type="Acme\Probe\Model\Gone"/>"#,
+    );
+    fx.reader(READER_2_4_8);
+    fx.refused(&[r#"as "Acme\Probe\Model\Gone", but the latter does not exist."#]);
 }
 
 #[test]

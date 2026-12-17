@@ -177,7 +177,7 @@ impl LazyPass {
 /// The checkout's `Magento\Setup\Module\Di\Compiler` directory: `setup/` at the
 /// root (where magento2-base's installer copies it, and in a git checkout), or
 /// still under `vendor/magento/magento2-base`.
-fn compiler_dir(root: &Path) -> Option<std::path::PathBuf> {
+pub(crate) fn compiler_dir(root: &Path) -> Option<std::path::PathBuf> {
     const REL: &str = "setup/src/Magento/Setup/Module/Di/Compiler";
     [root.join(REL), root.join("vendor/magento/magento2-base").join(REL)]
         .into_iter()

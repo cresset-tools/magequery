@@ -351,7 +351,7 @@ pub fn compute_outputs_with(
         unresolved.into_iter().filter(|name| !defs.contains(name)).collect();
 
     let lost_arguments = lost_arguments.into_iter().collect();
-    let rejections = crate::rejects::check(magento, defs, root);
+    let rejections = crate::rejects::check(magento, defs, root, target);
     ilap!(_it, "rejections");
     CompileOutputs { files, findings, unresolved, lost_arguments, rejections }
 }
