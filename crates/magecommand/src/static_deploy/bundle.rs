@@ -918,9 +918,10 @@ pub fn build_theme(
         generated,
         order,
         exclude_prefixes,
+        None,
     )?;
     let kept = plan.select(min_cache);
-    plan.render(&kept, generated, &super::files::SourceCache::default())
+    plan.render(&kept, generated, &super::files::SourceCache::default(), None)
 }
 
 /// One bundle candidate: a js/html path of the virtual deployed tree, in the
@@ -965,6 +966,7 @@ pub fn plan_theme(
     generated: &[(String, String)],
     order: &OrderMode,
     exclude_prefixes: &[String],
+    rename: Option<&dyn Fn(&str) -> String>,
 ) -> Result<BundlePlan, BundleError> {
     let chain = theme_chain(area, theme_id, themes)?;
     let mut disk = deployed_tree(root, area, &chain, modules, locale);
@@ -979,6 +981,17 @@ pub fn plan_theme(
     }
     let mut paths: std::collections::BTreeMap<String, Option<PathBuf>> =
         disk.into_iter().map(|(k, v)| (k, Some(v))).collect();
+    // A minified deploy renames the tree the bundler globs (`x.js` deploys as
+    // `x.min.js`; a shipped `x.min.js` twin lands on the same name), so the
+    // glob order and the `.min`-sibling cache see the deployed names. Content
+    // then comes from the deployed files ([`DeployedView`]).
+    if let Some(rename) = rename {
+        let mut renamed = std::collections::BTreeMap::new();
+        for (p, src) in paths {
+            renamed.entry(rename(&p)).or_insert(src);
+        }
+        paths = renamed;
+    }
     for (p, _) in generated {
         paths.insert(p.clone(), None);
     }
@@ -1043,23 +1056,30 @@ impl BundlePlan {
         kept: &[usize],
         generated: &[(String, String)],
         sources: &super::files::SourceCache,
+        view: Option<&DeployedView>,
     ) -> Result<ThemeBundles, BundleError> {
         let mut jsbuild: Vec<(String, std::sync::Arc<str>)> = Vec::new();
         let mut text: Vec<(String, std::sync::Arc<str>)> = Vec::new();
         for &i in kept {
             let c = &self.candidates[i];
-            let content: std::sync::Arc<str> = match &c.source {
-                Some(src) => read_utf8(src, sources)?,
-                None => generated
+            let deployed = view.and_then(|v| v.content.get(&c.path));
+            let content: std::sync::Arc<str> = match (deployed, &c.source) {
+                (Some(bytes), _) => String::from_utf8_lossy(bytes).into(),
+                (None, Some(src)) => read_utf8(src, sources)?,
+                (None, None) => generated
                     .iter()
                     .find(|(p, _)| *p == c.path)
                     .map(|(_, c)| c.as_str().into())
                     .expect("generated path present"),
             };
+            let key = match view {
+                Some(v) => (v.sign_key)(&c.path),
+                None => c.path.clone(),
+            };
             if c.js {
-                jsbuild.push((c.path.clone(), content));
+                jsbuild.push((key, content));
             } else {
-                text.push((c.path.clone(), content));
+                text.push((key, content));
             }
         }
         let pooled = (jsbuild.len(), text.len());
@@ -1073,6 +1093,17 @@ impl BundlePlan {
             pooled,
         })
     }
+}
+
+/// The deployed package a minified deploy bundles from: `Package\Bundle\
+/// RequireJs::getFileContent` reads each file back from `pub/static`, so a
+/// bundle carries the MINIFIED bytes, and keys each entry by
+/// `addMinifiedSign($filePath)` of its package-relative path.
+pub struct DeployedView<'a> {
+    /// Deployed package-relative path → bytes.
+    pub content: &'a HashMap<String, std::sync::Arc<[u8]>>,
+    /// `Minification::addMinifiedSign` over a package-relative path.
+    pub sign_key: &'a dyn Fn(&str) -> String,
 }
 
 /// Read a source file as UTF-8. (The PHP side detours through

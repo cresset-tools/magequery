@@ -51,29 +51,6 @@ relabelled. See "Releases: commit subjects are the changelog" in CLAUDE.md.
 [8c23d6a55]: https://github.com/cresset-tools/magequery/commit/8c23d6a55
 
 
-## [0.31.3](https://github.com/cresset-tools/magequery/compare/magequery-v0.31.2...magequery-v0.31.3) (2026-12-17)
-
-
-### Bug Fixes
-
-* **magequery:** only refuse preferences the store's Magento checks ([eff3559](https://github.com/cresset-tools/magequery/commit/eff3559993f57b3fac7326af77f99ac4087f9f31))
-
-## [0.31.2](https://github.com/cresset-tools/magequery/compare/magequery-v0.31.1...magequery-v0.31.2) (2026-12-15)
-
-
-### Bug Fixes
-
-* **magecommand:** explain primary-first plugin lists in di verify ([#276](https://github.com/cresset-tools/magequery/issues/276)) ([aca38d1](https://github.com/cresset-tools/magequery/commit/aca38d16bbeb74d0d78917a6db9d8de42a42deb2))
-
-## [0.31.1](https://github.com/cresset-tools/magequery/compare/magequery-v0.31.0...magequery-v0.31.1) (2026-12-13)
-
-
-### Bug Fixes
-
-* **magequery:** accept an object for autoload.files in installed.json ([de29fdd](https://github.com/cresset-tools/magequery/commit/de29fddcca467655fca5f9586d6b9d52c02ef0a9))
-* **magequery:** drop rkyv by building lightningcss without default features ([31a54af](https://github.com/cresset-tools/magequery/commit/31a54af7d1e2c7609619f922e96917d013f28d26))
-* **magequery:** update serde_json past three RustSec advisories ([4207f8c](https://github.com/cresset-tools/magequery/commit/4207f8cc4f828eecfd24742faf7987e37de14a30))
-
 ## [0.31.0](https://github.com/cresset-tools/magequery/compare/magequery-v0.30.2...magequery-v0.31.0) (2026-12-02)
 
 

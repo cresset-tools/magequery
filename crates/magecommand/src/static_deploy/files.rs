@@ -43,8 +43,11 @@
 //!   (VariableNotation then ModuleNotation — [`super::cssnotation`]; the
 //!   LESS pipeline already applies VariableNotation to compiled output);
 //! - everything else → byte copy (the pre-processor pool defaults to
-//!   `Passthrough`; `js_min`/`css_min` are inert with minification off, and
-//!   `js_translation` is inert under the default `dictionary` strategy).
+//!   `Passthrough`; `js_translation` is inert under the default `dictionary`
+//!   strategy);
+//! - minified mode (`dev/{js,css}/minify_files`): `js_min`/`css_min` run last,
+//!   and every name is signed — see [`minify_package`] and
+//!   [`super::minification`].
 //!
 //! **Always the publish path, never the parent-package copy**: quick
 //! deploy's `checkIfCanCopy` requires `origPackage === parentPackage`,
@@ -82,6 +85,7 @@ use super::cssnotation;
 use super::less::{
     is_module_segment, theme_chain, LessDeployOptions, LessOrchestrator, ModuleRef, ThemeRef,
 };
+use super::minification::{Minification, MinifyCache, MinifyRequest};
 use super::requirejs;
 
 /// Faults reuse the static-deploy error shape (entry/module/file provenance).
@@ -889,6 +893,8 @@ pub enum PlacedKind {
     Translation,
     /// A js bundle.
     Bundle,
+    /// A file minified for a minified-mode deploy (`x.js` → `x.min.js`).
+    Minified,
     /// The Csp integrity map.
     SriHashes,
 }
@@ -952,6 +958,9 @@ pub struct ThemePackage {
     /// that file lists all packages' phase 0, then all their phase 1, then all
     /// their phase 2 (see [`super::deploy::area_sri_path`]).
     pub sri: PackageSri,
+    /// Minified-mode files deployed UNMINIFIED under their `.min` name because
+    /// the minifier could not process them safely: `(deployed path, why)`.
+    pub minify_fallbacks: Vec<(String, String)>,
 }
 
 impl ThemePackage {
@@ -1075,6 +1084,11 @@ pub struct PlacementOptions {
     pub source_cache: SourceCache,
     /// The [`Symlink::IdenticalDirs`] registry for this run.
     pub dir_links: DirLinks,
+    /// `--minify`: how to decide whether js/css deploy minified (see
+    /// [`super::minification`]). Read by [`DeployInputs::prepare`].
+    pub minify: MinifyRequest,
+    /// Shared minified-content memo for this run (see [`MinifyCache`]).
+    pub minify_cache: MinifyCache,
 }
 
 impl Default for PlacementOptions {
@@ -1091,6 +1105,8 @@ impl Default for PlacementOptions {
             less_cache: LessCache::default(),
             source_cache: SourceCache::default(),
             dir_links: DirLinks::default(),
+            minify: MinifyRequest::Auto,
+            minify_cache: MinifyCache::default(),
         }
     }
 }
@@ -1189,6 +1205,11 @@ struct PrebuiltPackage {
     /// The theme-independent half of the bundle step, planned here so it runs
     /// in parallel with the other themes; `None` under `--no-js-bundle`.
     bundle_plan: Option<bundle::BundlePlan>,
+    /// The deployed name of `requirejs-min-resolver.js` (`.min.js` when
+    /// minified), which the sri step tells apart.
+    resolver_name: String,
+    /// See [`ThemePackage::minify_fallbacks`].
+    minify_fallbacks: Vec<(String, String)>,
 }
 
 /// The theme-independent render (source resolution + per-file pipeline +
@@ -1206,6 +1227,7 @@ fn build_theme_prebundle(
     reg_modules: &[ModuleRef],
     min_resolver: &str,
     js_translation: &str,
+    min: &Minification,
     opts: &PlacementOptions,
 ) -> Result<PrebuiltPackage, FilesError> {
     let chain = theme_chain(area, theme_id, themes)?;
@@ -1304,17 +1326,40 @@ fn build_theme_prebundle(
         files = collapsed;
     }
 
-    // The requirejs artifacts (DeployRequireJsConfig, post-package).
+    let prefix = format!("{area}/{theme_path}/{locale}");
+    let mut minify_fallbacks: Vec<(String, String)> = Vec::new();
+    if min.is_active() {
+        let module_names: HashSet<&str> = modules.iter().map(|m| m.name.as_str()).collect();
+        files = minify_package(files, &prefix, &module_names, min, &opts.minify_cache, &mut minify_fallbacks);
+    }
+
+    // The requirejs artifacts (DeployRequireJsConfig, post-package). Minified
+    // mode: `Config::getConfigFileName`/`getMinResolverRelativePath` sign the
+    // BARE names, and `getConfig`/`getMinResolverCode` minify the content when
+    // `isEnabled('js')`.
     let rjs = requirejs::build(root, area, theme_id, themes, modules)?;
+    let config_name = min.add_minified_sign(requirejs::CONFIG_FILE_NAME);
+    let resolver_name = min.add_minified_sign(requirejs::MIN_RESOLVER_FILE_NAME);
+    let mut config_js: std::sync::Arc<[u8]> = rjs.js.into_bytes().into();
+    let mut resolver_js: std::sync::Arc<[u8]> = min_resolver.as_bytes().into();
+    if min.is_enabled("js") {
+        for (name, content) in [(&config_name, &mut config_js), (&resolver_name, &mut resolver_js)] {
+            let out = opts.minify_cache.minify(content, true, name);
+            if let Some(why) = out.fallback {
+                minify_fallbacks.push((name.clone(), why));
+            }
+            *content = out.content;
+        }
+    }
     files.push(PlacedFile {
-        path: requirejs::CONFIG_FILE_NAME.to_string(),
-        content: rjs.js.into_bytes().into(),
+        path: config_name.clone(),
+        content: config_js,
         kind: PlacedKind::RequireJs,
         source: None,
     });
     files.push(PlacedFile {
-        path: requirejs::MIN_RESOLVER_FILE_NAME.to_string(),
-        content: min_resolver.as_bytes().into(),
+        path: resolver_name.clone(),
+        content: resolver_js,
         kind: PlacedKind::RequireJs,
         source: None,
     });
@@ -1330,14 +1375,16 @@ fn build_theme_prebundle(
     });
 
     // The generated requirejs artifacts the bundler needs as package files.
-    let rjs_config = files
-        .iter()
-        .find(|f| f.path == requirejs::CONFIG_FILE_NAME)
-        .map(|f| String::from_utf8_lossy(&f.content).into_owned())
-        .unwrap_or_default();
+    let generated_content = |name: &str| {
+        files
+            .iter()
+            .find(|f| f.path == name)
+            .map(|f| String::from_utf8_lossy(&f.content).into_owned())
+            .unwrap_or_default()
+    };
     let generated = vec![
-        (requirejs::CONFIG_FILE_NAME.to_string(), rjs_config),
-        (requirejs::MIN_RESOLVER_FILE_NAME.to_string(), min_resolver.to_string()),
+        (config_name.clone(), generated_content(&config_name)),
+        (resolver_name.clone(), generated_content(&resolver_name)),
     ];
 
     // js/bundle (Service\Bundle), theme-independent half: the virtual
@@ -1345,6 +1392,7 @@ fn build_theme_prebundle(
     // own js/html view of the package (proven byte-exact by its own gate) and
     // needs the generated requirejs artifacts as package files. `--no-js-bundle`
     // skips the whole step (Hyvä doesn't use RequireJS bundles).
+    let rename = |p: &str| min.deployed_name(&prefix, p);
     let bundle_plan = if opts.no_js_bundle {
         None
     } else {
@@ -1358,6 +1406,7 @@ fn build_theme_prebundle(
             &generated,
             &opts.order,
             &plugins.exclude_prefixes,
+            min.is_active().then_some(&rename as &dyn Fn(&str) -> String),
         )?)
     };
 
@@ -1369,7 +1418,104 @@ fn build_theme_prebundle(
         warnings,
         generated,
         bundle_plan,
+        resolver_name,
+        minify_fallbacks,
     })
+}
+
+/// Rename and minify a rendered package for a minified-mode deploy — the
+/// `File::getPath()` signing plus the minification fallback resolver and the
+/// `js_min`/`css_min` pre-processors (see [`super::minification`]).
+///
+/// Per file, in deployment order, two independent questions:
+///
+/// - **its name**: `File::getPath()` signs the FULL static path, so an
+///   exclude like `/hugerte/` keeps `hugerte/x.js` plain;
+/// - **its content**: the minification fallback resolver signs the path
+///   WITHIN its module context (`js/x.js`, `hugerte/x.js` — no area, no
+///   `/hugerte/` match) and resolves a shipped `x.min.<ext>` twin first. A
+///   twin is deployed as-is (the pre-processor leaves an already-minified
+///   origin alone) — even under a plain, excluded name, which is how a real
+///   deploy's `hugerte/plugins/link/plugin.js` holds the minified plugin.
+///   Without a twin, a file that gains `.min` is minified; one that keeps its
+///   name is untouched.
+///
+/// Two files landing on one name keep the earlier position.
+fn minify_package(
+    files: Vec<PlacedFile>,
+    prefix: &str,
+    modules: &HashSet<&str>,
+    min: &Minification,
+    cache: &MinifyCache,
+    fallbacks: &mut Vec<(String, String)>,
+) -> Vec<PlacedFile> {
+    use rayon::prelude::*;
+    let index: HashMap<&str, usize> = files.iter().enumerate().map(|(i, f)| (f.path.as_str(), i)).collect();
+    // The twin a file's content resolves to, if the package ships one.
+    let twin = |path: &str| -> Option<usize> {
+        let (module, rel) = match path.split_once('/') {
+            Some((m, rel)) if modules.contains(m) => (Some(m), rel),
+            _ => (None, path),
+        };
+        let signed = min.add_minified_sign(rel);
+        if signed == rel {
+            return None;
+        }
+        let twin = match module {
+            Some(m) => format!("{m}/{signed}"),
+            None => signed,
+        };
+        index.get(twin.as_str()).copied()
+    };
+    let plan: Vec<(String, Option<usize>)> =
+        files.iter().map(|f| (min.deployed_name(prefix, &f.path), twin(&f.path))).collect();
+    // Minify every file that gains `.min` and has no twin, in parallel.
+    let minified: Vec<Option<super::minification::Minified>> = files
+        .par_iter()
+        .zip(plan.par_iter())
+        .map(|(f, (target, twin))| {
+            if *target == f.path || twin.is_some() {
+                return None;
+            }
+            Some(cache.minify(&f.content, target.ends_with(".js"), &f.path))
+        })
+        .collect();
+    drop(index);
+    let twin_content: Vec<Option<PlacedFile>> = plan
+        .iter()
+        .map(|(_, t)| {
+            t.map(|i| PlacedFile {
+                path: String::new(),
+                content: files[i].content.clone(),
+                kind: files[i].kind,
+                source: files[i].source.clone(),
+            })
+        })
+        .collect();
+
+    let mut out: Vec<PlacedFile> = Vec::with_capacity(files.len());
+    let mut slot: HashMap<String, usize> = HashMap::new();
+    for (((f, (target, _)), m), twin) in files.into_iter().zip(plan).zip(minified).zip(twin_content) {
+        let placed = match (m, twin) {
+            (Some(m), _) => {
+                if let Some(why) = &m.fallback {
+                    fallbacks.push((target.clone(), why.clone()));
+                }
+                PlacedFile { path: target.clone(), content: m.content, kind: PlacedKind::Minified, source: None }
+            }
+            // The twin's bytes under this file's deployed name.
+            (None, Some(twin)) => PlacedFile { path: target.clone(), ..twin },
+            (None, None) => f,
+        };
+        match slot.get(&target) {
+            Some(&i) => out[i] = placed,
+            None => {
+                slot.insert(target, out.len());
+                out.push(placed);
+            }
+        }
+    }
+    out
 }
 
 /// The ORDERED step of a group: run a theme's bundle candidates through the
@@ -1385,11 +1531,13 @@ fn select_bundle_files(pre: &PrebuiltPackage, min_cache: &mut MinSiblingCache) -
 /// `sri-hashes.json`. `kept` is this theme's [`select_bundle_files`] result —
 /// the only input that depends on the other themes — so themes finalize in
 /// parallel.
+#[allow(clippy::too_many_arguments)]
 fn finalize_theme(
     pre: PrebuiltPackage,
     area: &str,
     locale: &str,
     kept: &[usize],
+    min: &Minification,
     sri_cache: &SriCache,
     source_cache: &SourceCache,
 ) -> Result<ThemePackage, FilesError> {
@@ -1401,15 +1549,29 @@ fn finalize_theme(
         warnings,
         generated,
         bundle_plan,
+        resolver_name,
+        minify_fallbacks,
     } = pre;
+    let prefix = format!("{area}/{theme_path}/{locale}");
 
     // js/bundle/bundle<N>.js: read the survivors and flush them into bundle
     // files. With no Bundle files the sri-hashes step below emits none.
     if let Some(plan) = bundle_plan {
-        let bundles = plan.render(kept, &generated, source_cache)?;
+        // Minified mode bundles the DEPLOYED bytes under signed keys, and
+        // signs the bundle file names (`startNewBundleFile` signs the full
+        // static path).
+        let deployed: HashMap<String, std::sync::Arc<[u8]>> = if min.is_active() {
+            files.iter().map(|f| (f.path.clone(), f.content.clone())).collect()
+        } else {
+            HashMap::new()
+        };
+        let sign_key = |p: &str| min.add_minified_sign(p);
+        let view = bundle::DeployedView { content: &deployed, sign_key: &sign_key };
+        let bundles = plan.render(kept, &generated, source_cache, min.is_active().then_some(&view))?;
         for b in bundles.files {
+            let path = min.deployed_name(&prefix, &format!("{}/{}", bundle::BUNDLE_JS_DIR, b.name));
             files.push(PlacedFile {
-                path: format!("{}/{}", bundle::BUNDLE_JS_DIR, b.name),
+                path,
                 content: b.content.into_bytes().into(),
                 kind: PlacedKind::Bundle,
                 source: None,
@@ -1425,7 +1587,6 @@ fn finalize_theme(
     // their entries are lexicographic (`bundle10` between `bundle1` and
     // `bundle2`). Invisible on the frontend's 7 bundles; real on the
     // backend's 11.
-    let prefix = format!("{area}/{theme_path}/{locale}");
     let is_js = |f: &&PlacedFile| {
         f.path
             .rsplit('/')
@@ -1436,7 +1597,7 @@ fn finalize_theme(
     // `requirejs-min-resolver.js` is hashed only on the newer Csp, so it is
     // collected into its own field rather than this one — see
     // [`PackageSri::min_resolver`].
-    let hashed = |f: &&PlacedFile| is_js(f) && f.path != requirejs::MIN_RESOLVER_FILE_NAME;
+    let hashed = |f: &&PlacedFile| is_js(f) && f.path != resolver_name;
     let hash_all = |v: Vec<&PlacedFile>| -> Vec<(String, String)> {
         v.into_iter().map(|f| (format!("{prefix}/{}", f.path), sri_cache.hash(f))).collect()
     };
@@ -1459,7 +1620,7 @@ fn finalize_theme(
     // other `.js`, so it lands directly after the config.
     let min_resolver_js: Vec<&PlacedFile> = files
         .iter()
-        .filter(|f| f.path == requirejs::MIN_RESOLVER_FILE_NAME)
+        .filter(|f| f.path == resolver_name)
         .filter(is_js)
         .collect();
     let sri = PackageSri {
@@ -1476,6 +1637,7 @@ fn finalize_theme(
         files,
         warnings,
         sri,
+        minify_fallbacks,
     })
 }
 
@@ -1499,11 +1661,12 @@ fn build_theme(
     opts: &PlacementOptions,
     min_cache: &mut MinSiblingCache,
 ) -> Result<ThemePackage, FilesError> {
+    let min = Minification::disabled();
     let pre = build_theme_prebundle(
-        root, area, theme_id, locale, themes, modules, reg_modules, min_resolver, js_translation, opts,
+        root, area, theme_id, locale, themes, modules, reg_modules, min_resolver, js_translation, &min, opts,
     )?;
     let kept = select_bundle_files(&pre, min_cache);
-    finalize_theme(pre, area, locale, &kept, &opts.sri_cache, &opts.source_cache)
+    finalize_theme(pre, area, locale, &kept, &min, &opts.sri_cache, &opts.source_cache)
 }
 
 /// The run-scoped, area/locale-INDEPENDENT inputs a deploy needs, computed
@@ -1527,8 +1690,11 @@ pub struct DeployInputs {
     /// the `_loadPackTranslation` source, invisible to the module and theme
     /// collectors.
     pub language_packs: Vec<super::jstranslation::LanguagePack>,
-    /// The assembled `requirejs-min-resolver.js` body (theme-independent).
+    /// The assembled `requirejs-min-resolver.js` body (theme-independent,
+    /// unminified).
     pub min_resolver: String,
+    /// Whether, and how, this run deploys minified js/css.
+    pub minification: Minification,
     /// Whether this store's Magento_Csp ships the SubresourceIntegrity feature
     /// (`Storage\File`, the `sri-hashes.json` writer). Added in 2.4.7; absent
     /// on older stores, which then produce no `sri-hashes.json` at all.
@@ -1877,7 +2043,7 @@ pub fn deploy_plugin_effects(magento: &magequery_core::Magento) -> AreaPluginEff
 
 impl DeployInputs {
     /// Derive the shared inputs from an open handle.
-    pub fn prepare(magento: &magequery_core::Magento) -> Result<Self, FilesError> {
+    pub fn prepare(magento: &magequery_core::Magento, minify: MinifyRequest) -> Result<Self, FilesError> {
         let themes = magento.themes();
         let modules: Vec<ModuleRef> = magento
             .modules()
@@ -1898,6 +2064,8 @@ impl DeployInputs {
         let language_packs = super::jstranslation::discover_language_packs(magento.root());
         let excludes = requirejs::min_resolver_excludes_from_magento(magento)?;
         let min_resolver = requirejs::min_resolver_code(&excludes);
+        let minification = Minification::from_magento(magento, minify, &excludes, &modules)
+            .map_err(|message| FilesError { entry: None, module: None, file: None, message })?;
         // `sri-hashes.json` is written by `Csp\…\SubresourceIntegrity\Storage\File`,
         // which Magento_Csp only gained in 2.4.7 — older stores (Csp enabled or
         // not) produce no such file. Gate on the writer class resolving.
@@ -1910,6 +2078,7 @@ impl DeployInputs {
             scan_modules,
             language_packs,
             min_resolver,
+            minification,
             sri,
         })
     }
@@ -2047,6 +2216,7 @@ fn prebuild_theme(
         &inputs.reg_modules,
         &inputs.min_resolver,
         &js_translation,
+        &inputs.minification,
         opts,
     )
 }
@@ -2168,7 +2338,15 @@ where
                         s.spawn(move |_| {
                             if !failed.load(Ordering::Relaxed) {
                                 if let Err(e) =
-                                    finalize_theme(pre, area, locale, &kept, &opts.sri_cache, &opts.source_cache)
+                                    finalize_theme(
+                                        pre,
+                                        area,
+                                        locale,
+                                        &kept,
+                                        &inputs.minification,
+                                        &opts.sri_cache,
+                                        &opts.source_cache,
+                                    )
                                         .and_then(|pkg| sink(idx, pkg))
                                 {
                                     fail(e);
@@ -2206,7 +2384,7 @@ pub fn build_from_magento(
     locale: &str,
     opts: &PlacementOptions,
 ) -> Result<Vec<ThemePackage>, FilesError> {
-    let inputs = DeployInputs::prepare(magento)?;
+    let inputs = DeployInputs::prepare(magento, opts.minify)?;
     // Theme chain dirs for the dictionary: use the first theme's chain when
     // present, else no theme overlay. Theme i18n rarely differs; the extracted
     // set is theme-independent regardless.
@@ -2789,6 +2967,51 @@ mod tests {
         assert_eq!(&*cache.read(&path).unwrap(), b"ONE\xff");
         assert!(cache.read(&dir.path().join("missing.js")).is_err());
         assert_eq!(&*SourceCache::default().read(&path).unwrap(), b"TWO");
+    }
+
+    /// Minified mode: names are signed on the full static path, content comes
+    /// from a shipped `.min` twin when the module-relative lookup finds one,
+    /// and two files landing on one name keep the earlier position.
+    #[test]
+    fn minify_package_signs_names_and_prefers_twins() {
+        use super::super::minification::Flags;
+        let min = Minification::new(Flags { js: true, css: true }, Flags::NONE, &["/libx/".to_string()], &[]);
+        let f = |path: &str, body: &str| PlacedFile {
+            path: path.into(),
+            content: body.as_bytes().into(),
+            kind: PlacedKind::Copy,
+            source: None,
+        };
+        let files = vec![
+            f("a.js", "var answer = 1 + 1;\n"),
+            f("libx/p.js", "PLAIN"),
+            f("libx/p.min.js", "MIN"),
+            f("b.js", "PLAIN-B"),
+            f("b.min.js", "BMIN"),
+            f("Vendor_M/js/c.js", "var c = 2;\n"),
+            f("Vendor_M/js/d.js", "PLAIN-D"),
+            f("Vendor_M/js/d.min.js", "DMIN"),
+            f("x.png", "PNG"),
+        ];
+        let modules: HashSet<&str> = ["Vendor_M"].into_iter().collect();
+        let mut fallbacks = Vec::new();
+        let out = minify_package(files, "frontend/V/t/en_US", &modules, &min, &MinifyCache::default(), &mut fallbacks);
+        let got: Vec<(&str, &str, PlacedKind)> =
+            out.iter().map(|p| (p.path.as_str(), std::str::from_utf8(&p.content).unwrap(), p.kind)).collect();
+        assert_eq!(got[0].0, "a.min.js");
+        assert_eq!(got[0].2, PlacedKind::Minified);
+        assert_ne!(got[0].1, "var answer = 1 + 1;\n");
+        assert_eq!(&got[1..5], &[
+            // excluded on the full path, so plain — but its content resolves
+            // through the module-relative twin lookup
+            ("libx/p.js", "MIN", PlacedKind::Copy),
+            ("libx/p.min.js", "MIN", PlacedKind::Copy),
+            // one file at the earlier position, the twin's bytes, unminified
+            ("b.min.js", "BMIN", PlacedKind::Copy),
+            ("Vendor_M/js/c.min.js", got[4].1, PlacedKind::Minified),
+        ]);
+        assert_eq!(&got[5..], &[("Vendor_M/js/d.min.js", "DMIN", PlacedKind::Copy), ("x.png", "PNG", PlacedKind::Copy)]);
+        assert!(fallbacks.is_empty());
     }
 
     #[test]

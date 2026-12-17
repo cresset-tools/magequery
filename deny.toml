@@ -4,4 +4,6 @@
 # Every ignored advisory needs a reason that says why it does not apply or
 # what has to happen before the entry can go.
 [advisories]
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0235", reason = "rkyv 0.7 arrives through parcel_sourcemap, a lightningcss dependency; magecommand never reads rkyv archives" },
+]

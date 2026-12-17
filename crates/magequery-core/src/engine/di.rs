@@ -14,8 +14,8 @@ use rayon::prelude::*;
 use crate::error::Diagnostic;
 use crate::ids::{Area, ClassName, ModuleName};
 use crate::model::{
-    plugin_read_rank, DiExport, Module, PluginDecl, PluginScopeOrder, PreferenceDecl, TypeArgDecl,
-    TypeNodePosition, TypeSharedDecl, VirtualTypeDecl,
+    plugin_read_rank, DiExport, Module, PluginDecl, PreferenceDecl, TypeArgDecl, TypeNodePosition,
+    TypeSharedDecl, VirtualTypeDecl,
 };
 use crate::parse;
 use crate::source::Source;
@@ -162,18 +162,9 @@ pub(crate) struct AreaConfig {
     /// layer (0 primary, 1 module global, 2 area overlay), keyed by RAW
     /// spelling — `\X` and `X` are DISTINCT DOM nodes.
     pub node_positions: HashMap<String, [Option<u32>; 3]>,
-    /// The order plugins are merged in: which of `primary` and module
-    /// `global` is read first. Clones (area configs over the global base)
-    /// keep it.
-    pub plugin_scope_order: PluginScopeOrder,
 }
 
 impl AreaConfig {
-    /// An empty config whose plugins merge in `order`.
-    pub(crate) fn with_order(order: PluginScopeOrder) -> Self {
-        AreaConfig { plugin_scope_order: order, ..AreaConfig::default() }
-    }
-
     /// Export the merged config wholesale as sorted, owned declarations.
     pub(crate) fn export(&self, area: Area) -> DiExport {
         let mut preferences: Vec<PreferenceDecl> = self
@@ -279,7 +270,6 @@ impl AreaConfig {
             arguments,
             shared,
             node_positions,
-            plugin_scope_order: self.plugin_scope_order,
         }
     }
 }
@@ -456,13 +446,7 @@ struct Parsed {
     file: Result<parse::DiFile, String>,
 }
 
-pub(crate) fn build(
-    etc: &Path,
-    modules: &[Module],
-    vfs: &Vfs,
-    plugin_scope_order: PluginScopeOrder,
-    diags: &mut Vec<Diagnostic>,
-) -> DiIndex {
+pub(crate) fn build(etc: &Path, modules: &[Module], vfs: &Vfs, diags: &mut Vec<Diagnostic>) -> DiIndex {
     // Enumerate di.xml files: Magento's "primary" config (where the framework-level
     // preferences live, e.g. CommandListInterface → CommandList) merged first, then each
     // module's global `etc/di.xml` plus `etc/<area>/di.xml`. Module load orders are
@@ -585,7 +569,7 @@ pub(crate) fn build(
         }
     }
 
-    let global = merge_area(&parsed, Area::Global, AreaConfig::with_order(plugin_scope_order));
+    let global = merge_area(&parsed, Area::Global, AreaConfig::default());
     // Each area's merge (over the global base) and overlay (its own files
     // alone) reads only `parsed` and `global`: independent, so in parallel.
     // Run serially they were most of the index build.
@@ -594,7 +578,7 @@ pub(crate) fn build(
         .map(|&area| {
             let (full, overlay) = rayon::join(
                 || merge_area(&parsed, area, global.clone()),
-                || merge_area(&parsed, area, AreaConfig::with_order(plugin_scope_order)),
+                || merge_area(&parsed, area, AreaConfig::default()),
             );
             (area, full, overlay)
         })
@@ -645,10 +629,9 @@ fn primary_di_files(etc: &Path) -> Vec<PathBuf> {
 /// 1. everything but plugins, in config-layer order — `primary` first, then
 ///    modules in load order, so a module overrides `app/etc` (the
 ///    `OperationPool` behaviour noted in [`merge_file`]);
-/// 2. plugins, in [`plugin_read_rank`] order for `base`'s
-///    [`PluginScopeOrder`] — which of `primary` and the modules is read first
-///    depends on the reader, and the later one wins — and only from the files
-///    the plugin-list reader actually reads.
+/// 2. plugins, in [`plugin_read_rank`] order — modules FIRST, then `primary`,
+///    so `app/etc` wins — and only from the files the plugin-list reader
+///    actually reads.
 ///
 /// Both sorts are stable and keyed on load order, so files sharing a load
 /// order (all the `primary` ones) keep their glob order.
@@ -660,8 +643,7 @@ fn merge_area(parsed: &[Parsed], area: Area, mut base: AreaConfig) -> AreaConfig
         merge_file(&mut base, p);
     }
     order.retain(|p| p.feeds_plugin_lists);
-    let scope_order = base.plugin_scope_order;
-    order.sort_by_key(|p| (plugin_read_rank(p.layer, scope_order), p.load_order));
+    order.sort_by_key(|p| (plugin_read_rank(p.layer), p.load_order));
     for p in &order {
         merge_file_plugins(&mut base, p);
     }
@@ -867,7 +849,7 @@ fn merge_file_plugins(cfg: &mut AreaConfig, p: &Parsed) {
         line,
         area: p.area,
     };
-    let rank = plugin_read_rank(p.layer, cfg.plugin_scope_order);
+    let rank = plugin_read_rank(p.layer);
     // First-declaration position, stored in `order_key`: global base (0)
     // before area overlay (1). Keyed on the config LAYER, not the `Area`
     // enum: layer 2 is assigned only to `etc/<area>/di.xml` overlays
@@ -915,10 +897,9 @@ fn merge_file_plugins(cfg: &mut AreaConfig, p: &Parsed) {
                 // (`Config/Dom::_mergeAttributes`) and an omission is left
                 // alone.
                 //
-                // "Later" means later in the plugin list's SCOPE READ order
-                // (`primary` and module global in `cfg.plugin_scope_order`,
-                // then the area), not in config layer order — see
-                // [`plugin_read_rank`]. Within a read, the
+                // "Later" means later in the generator's SCOPE READ order
+                // (module global, then primary, then the area), not in config
+                // layer order — see [`plugin_read_rank`]. Within a read, the
                 // spellings fold in node order: the order each spelling first
                 // appears, which is not file order.
                 if rank > existing.last_read_rank {

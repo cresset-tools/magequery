@@ -83,8 +83,9 @@
 //!
 //! `Config::getConfig()` (and `getMinResolverCode()`) run the result through
 //! the JS minifier when `Minification::isEnabled('js')` (production mode,
-//! `.min.js` naming). This module always emits the unminified form — the
-//! default-mode artifact, and the one the goldens capture.
+//! `.min.js` naming). This module always emits the unminified form; a
+//! minified deploy names and minifies it in [`super::files`] (see
+//! [`super::minification`]).
 //!
 //! Everything is pure file inspection over a plain Magento source tree; the
 //! theme fallback chain and the enabled-module load order are reused from
@@ -382,9 +383,16 @@ pub fn output_path(root: &Path, area: &str, theme_id: &str, locale: &str) -> Pat
 ///
 /// Every value is trimmed; empties dropped — both PHP loops do exactly that.
 pub fn min_resolver_excludes(config: &ConfigSet, modules: &[ModuleRef]) -> Vec<String> {
-    let leaves = config.section("default", MINIFY_EXCLUDE_PATH);
+    minify_excludes(config, modules, MINIFY_EXCLUDE_PATH)
+}
 
-    if let Some(legacy) = leaves.iter().find(|v| v.path == MINIFY_EXCLUDE_PATH) {
+/// [`min_resolver_excludes`] for any content type's exclude path
+/// (`dev/<type>/minify_exclude`) — `Minification::getExcludes($type)` over the
+/// static config sources, the same merge and splitting rules.
+pub fn minify_excludes(config: &ConfigSet, modules: &[ModuleRef], path: &str) -> Vec<String> {
+    let leaves = config.section("default", path);
+
+    if let Some(legacy) = leaves.iter().find(|v| v.path == path) {
         return legacy
             .value
             .split('\n')

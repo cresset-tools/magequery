@@ -36,12 +36,6 @@ pub(crate) struct Index {
     pub config_dir: PathBuf,
     /// [`OpenOptions::config_dir`] as given, when set.
     pub config_override: Option<PathBuf>,
-    /// Why `vendor/composer/installed.json` could not be read, when it could not.
-    /// Modules then come from a `vendor/` scan, and every library path, vendor
-    /// PSR-4/PSR-0 map and symlinked path-repository module is missing.
-    pub composer_error: Option<String>,
-    /// [`OpenOptions::plugin_scope_order`] as given, when set.
-    pub plugin_scope_order: Option<crate::model::PluginScopeOrder>,
 }
 
 /// How [`Index::build`] decides which modules exist and in what order.
@@ -63,12 +57,6 @@ pub struct OpenOptions {
     /// `DirectoryList::CONFIG`, which an integration-test sandbox moves to
     /// `<sandbox>/etc` through `MAGE_DIRS`. Code is still read from the root.
     pub config_dir: Option<PathBuf>,
-    /// The order the merged plugin config reads the `primary` and module
-    /// `global` scopes in. `None` is
-    /// [`PluginScopeOrder::ModulesFirst`](crate::model::PluginScopeOrder), the
-    /// order the runtime loads plugin lists in. `PrimaryFirst` reproduces
-    /// Magento Open Source's `setup:di:compile`, for comparing against it.
-    pub plugin_scope_order: Option<crate::model::PluginScopeOrder>,
 }
 
 /// The slice of a composer package `deps`/`info` need: who it is, where it lives (to map
@@ -138,7 +126,6 @@ impl Index {
         // resolver. Empty (with a diagnostic) if installed.json is unreadable.
         let vendor = root.join("vendor");
         let _p = std::time::Instant::now();
-        let mut composer_error = None;
         let packages = if vendor.is_dir() {
             match composer::installed_packages(&vendor) {
                 Ok(p) => p,
@@ -147,7 +134,6 @@ impl Index {
                         format!("composer installed.json unavailable ({e}); scanning vendor/ recursively"),
                         None,
                     ));
-                    composer_error = Some(e);
                     Vec::new()
                 }
             }
@@ -288,8 +274,6 @@ impl Index {
             mounts,
             config_dir: etc,
             config_override: opts.config_dir.clone(),
-            composer_error,
-            plugin_scope_order: opts.plugin_scope_order,
         })
     }
 }
